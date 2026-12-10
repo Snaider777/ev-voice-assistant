@@ -1,0 +1,50 @@
+{
+  "_ayuda": "Copia este archivo como config/local.json y pon tus datos. config/local.json está en .gitignore.",
+  "locale": "es-MX",
+  "timeZone": "America/Mexico_City",
+  "profiles": [
+    {
+      "id": "ana",
+      "displayName": "Ana",
+      "spokenName": "Ana",
+      "responseStyle": "concise",
+      "permissionsMode": "NORMAL",
+      "aliases": [
+        "ana maria"
+      ],
+      "persona": "Contexto privado opcional para el modelo: a qué se dedica, cómo prefiere que le hablen.",
+      "greetingFollowUp": "¿Qué tal tu día?"
+    },
+    {
+      "id": "luis",
+      "displayName": "Luis",
+      "spokenName": "Luís",
+      "responseStyle": "detailed",
+      "permissionsMode": "SAFE"
+    }
+  ],
+  "pronunciations": {
+    "PostgreSQL": "Postgres"
+  },
+  "assistant": {
+    "sharedContext": "Contexto compartido opcional del hogar."
+  },
+  "antigravity": {
+    "projectRoots": [
+      "~/dev"
+    ]
+  },
+  "geminiAccounts": [
+    {
+      "id": "gemini-primary",
+      "label": "principal",
+      "accountIndex": 0,
+      "url": "https://gemini.google.com/u/0/app"
+    }
+  ],
+  "music": {
+    "playlists": {
+      "ana": "https://open.spotify.com/playlist/REPLACE_WITH_YOUR_PLAYLIST_ID"
+    }
+  }
+}

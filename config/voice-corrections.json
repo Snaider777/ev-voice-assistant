@@ -1,0 +1,35 @@
+{
+  "_ayuda": "Correcciones de voz editables. 'de' es una expresión regular (sin distinguir mayúsculas) y 'a' el texto correcto. EV recarga este archivo automáticamente al guardarlo. Agrega aquí las palabras que EV te entienda mal. Las correcciones personales (por ejemplo, de nombres) van en config/voice-corrections.local.json, que no se sube a git.",
+  "correcciones": [
+    {
+      "de": "\\b(?:des[cfj]araz\\w*|dejaras|descarga[sz]?s)\\b",
+      "a": "descargas",
+      "nota": "Carpeta Descargas"
+    },
+    {
+      "de": "\\b(?:baduni|bad\\s+buny|bad\\s+boni)\\b",
+      "a": "Bad Bunny",
+      "nota": "Artista"
+    },
+    {
+      "de": "\\bhojit[oa]s\\s+lind[oa]s\\b",
+      "a": "ojitos lindos",
+      "nota": "Canción"
+    },
+    {
+      "de": "\\bhooker\\b",
+      "a": "Docker",
+      "nota": "Término técnico"
+    },
+    {
+      "de": "\\b(?:kit\\s+hub|guit\\s*hub)\\b",
+      "a": "GitHub",
+      "nota": "Sitio"
+    },
+    {
+      "de": "\\bque\\s+a\\s+un\\s+chat\\s+nuevo\\b",
+      "a": "crea un chat nuevo",
+      "nota": "Whisper confunde 'crea'"
+    }
+  ]
+}

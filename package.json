@@ -1,0 +1,45 @@
+{
+  "name": "ev",
+  "version": "0.1.0",
+  "description": "EV — Personal Multi-User AI Assistant for Windows",
+  "type": "module",
+  "private": true,
+  "license": "UNLICENSED",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "dev": "tsx src/index.ts",
+    "dev:voice": "tsx src/index.ts",
+    "build": "tsc -p tsconfig.json",
+    "start": "node dist/index.js",
+    "desktop": "npx electron apps/desktop --enable-logging",
+    "desktop:install": "npm --prefix apps/desktop install",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "lint": "eslint src --ext .ts",
+    "format": "prettier --write \"src/**/*.{ts,json}\"",
+    "typecheck": "tsc --noEmit",
+    "brave": "powershell -ExecutionPolicy Bypass -File scripts/launch-brave.ps1"
+  },
+  "dependencies": {
+    "@google/generative-ai": "^0.24.1",
+    "dotenv": "^16.4.7",
+    "sql.js": "^1.14.2",
+    "zod": "^3.23.8"
+  },
+  "optionalDependencies": {
+    "vosk": "^0.3.39"
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "^9.6.0",
+    "@types/node": "^22.10.5",
+    "@types/sql.js": "^1.4.11",
+    "eslint": "^9.18.0",
+    "playwright": "^1.63.0",
+    "prettier": "^3.4.2",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.3",
+    "vitest": "^4.1.11"
+  }
+}

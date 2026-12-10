@@ -1,0 +1,81 @@
+{
+  "llm": {
+    "provider": "mock",
+    "model": "mock-model",
+    "baseUrl": null
+  },
+  "stt": {
+    "provider": "mock"
+  },
+  "tts": {
+    "provider": "mock",
+    "voice": "default",
+    "speed": 1.0,
+    "pitch": 1.0,
+    "volume": 1.0
+  },
+  "wakeWord": {
+    "phrases": [
+      "EV",
+      "Hola EV",
+      "Hey EV"
+    ],
+    "sensitivity": 0.5
+  },
+  "browser": {
+    "profileBase": "./data/browser",
+    "allowPersonalBrowser": false
+  },
+  "permissions": {
+    "defaultMode": "NORMAL"
+  },
+  "search": {
+    "provider": "mock",
+    "apiKey": null
+  },
+  "memory": {
+    "enabled": true,
+    "basePath": "./data/memory"
+  },
+  "language": "es",
+  "locale": "es",
+  "timeZone": "",
+  "debugLogging": false,
+  "autoStart": false,
+  "profiles": [
+    {
+      "id": "alex",
+      "displayName": "Alex",
+      "spokenName": "Álex",
+      "responseStyle": "concise",
+      "permissionsMode": "NORMAL"
+    },
+    {
+      "id": "sam",
+      "displayName": "Sam",
+      "spokenName": "Sam",
+      "responseStyle": "detailed",
+      "permissionsMode": "SAFE"
+    }
+  ],
+  "pronunciations": {},
+  "assistant": {
+    "sharedContext": ""
+  },
+  "antigravity": {
+    "projectRoots": []
+  },
+  "geminiAccounts": [
+    {
+      "id": "gemini-primary",
+      "label": "principal",
+      "accountIndex": 0,
+      "url": "https://gemini.google.com/app"
+    }
+  ],
+  "music": {
+    "defaultPlatform": "spotify",
+    "defaultPlaylistMode": "shuffle",
+    "playlists": {}
+  }
+}

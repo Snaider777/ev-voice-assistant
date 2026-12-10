@@ -1,0 +1,195 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>EV</title>
+  <link rel="stylesheet" href="src/styles.css" />
+  <script src="src/renderer.js" defer></script>
+</head>
+<body>
+  <div id="app" class="app mode-compact state-idle">
+
+    <!-- Barra superior (arrastrable) -->
+    <header class="titlebar">
+      <div class="brand">
+        <span class="brand-dot" aria-hidden="true"></span>
+        <span class="brand-name">EV</span>
+        <span id="demoBadge" class="demo-badge" hidden>Demo</span>
+      </div>
+
+      <div class="user-switch" role="group" aria-label="Perfil activo">
+        <!-- Los botones de perfil se crean desde la configuración (config/local.json o config/default.json) -->
+      </div>
+
+      <div class="win-actions">
+        <button id="btnMic" type="button" class="icon-btn" title="Pausar escucha" aria-label="Pausar escucha" aria-pressed="false">
+          <svg class="ico ico-mic" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10v1a7 7 0 0 0 14 0v-1"/><path d="M12 18v4"/></svg>
+          <svg class="ico ico-mic-off" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 2l20 20"/><path d="M9 9v2a3 3 0 0 0 5.12 2.12"/><path d="M15 9.34V5a3 3 0 0 0-5.68-1.33"/><path d="M19 10v1a7 7 0 0 1-1.1 3.76"/><path d="M5 10v1a7 7 0 0 0 11.47 5.38"/><path d="M12 18v4"/></svg>
+        </button>
+        <button id="btnMode" type="button" class="icon-btn" title="Modo expandido" aria-label="Modo expandido" aria-pressed="false">
+          <svg class="ico ico-expand" viewBox="0 0 24 24" aria-hidden="true"><path d="M15 3h6v6"/><path d="M9 21H3v-6"/><path d="M21 3l-7 7"/><path d="M3 21l7-7"/></svg>
+          <svg class="ico ico-collapse" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 14h6v6"/><path d="M20 10h-6V4"/><path d="M14 10l7-7"/><path d="M3 21l7-7"/></svg>
+        </button>
+        <button id="btnPin" type="button" class="icon-btn" title="Fijar siempre visible" aria-label="Fijar siempre visible" aria-pressed="true">
+          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 17v5"/><path d="M5 17h14v-1.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6h1a2 2 0 0 0 0-4H8a2 2 0 0 0 0 4h1v4.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24z"/></svg>
+        </button>
+        <button id="btnMin" type="button" class="icon-btn" title="Minimizar" aria-label="Minimizar">
+          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/></svg>
+        </button>
+        <button id="btnHide" type="button" class="icon-btn danger" title="Ocultar en la bandeja" aria-label="Ocultar en la bandeja">
+          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- Avatar + estado + última respuesta -->
+    <section class="hero">
+      <div class="avatar-stage">
+        <div class="halo" aria-hidden="true"></div>
+        <div class="ring ring-base" aria-hidden="true"></div>
+        <div class="ring ring-ripple" aria-hidden="true"></div>
+        <div class="ring ring-ripple ring-ripple-2" aria-hidden="true"></div>
+        <div class="ring ring-action" aria-hidden="true"></div>
+        <div class="orbit" aria-hidden="true"><span class="orbit-dot"></span><span class="orbit-dot orbit-dot-2"></span></div>
+        <div class="sparks" aria-hidden="true"><span class="spark s1">✦</span><span class="spark s2">✧</span><span class="spark s3">✦</span></div>
+        <div class="zzz-wrap" aria-hidden="true"><span class="zzz z1">Z</span><span class="zzz z2">z</span><span class="zzz z3">z</span></div>
+        <button id="avatarBtn" type="button" class="avatar-btn" title="Saludar a EV" aria-label="Saludar a EV">
+          <img class="avatar-img" src="assets/avatar_clean.png" alt="" draggable="false" />
+        </button>
+        <span id="waveHand" class="wave-hand" aria-hidden="true">👋</span>
+        <div class="equalizer" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span><span></span><span></span></div>
+      </div>
+
+      <div class="hero-info">
+        <div class="meta-row">
+          <div class="status-pill">
+            <span class="status-dot" aria-hidden="true"></span>
+            <span id="statusText" aria-live="polite">En espera · Di “Oye EV”</span>
+          </div>
+          <span id="profileChip" class="profile-chip is-empty" title="Ningún perfil activo">Sin perfil</span>
+        </div>
+
+        <div id="activity" class="activity" aria-live="polite">
+          <span class="activity-icon" aria-hidden="true"></span>
+          <span id="activityText" class="activity-text"></span>
+        </div>
+
+        <article class="reply-card" aria-label="Última respuesta de EV">
+          <div class="reply-head">
+            <span class="reply-tag"><span aria-hidden="true">✦</span> EV</span>
+            <span id="replyTool" class="tool-tag" hidden></span>
+            <span id="replyTime" class="reply-time"></span>
+          </div>
+          <p id="replyHeard" class="reply-heard" hidden></p>
+          <div id="replyBody" class="reply-body" aria-live="polite">¡Hola! Estoy lista. Di “Oye EV” o escribe tu instrucción.</div>
+        </article>
+      </div>
+    </section>
+
+    <!-- Acciones rápidas -->
+    <div id="chips" class="chips" role="toolbar" aria-label="Acciones rápidas">
+      <button type="button" class="chip" data-command="pon mi playlist en aleatorio">🎵 Mi playlist</button>
+      <button type="button" class="chip" data-command="abre Gemini">✨ Gemini</button>
+      <button type="button" class="chip" data-command="abre ChatGPT">💬 ChatGPT</button>
+      <button type="button" class="chip" data-prefill="busca el archivo ">📁 Buscar archivo</button>
+      <button type="button" class="chip" data-command="pausa la música">⏸ Pausar música</button>
+    </div>
+
+    <!-- Pestañas (solo modo expandido) -->
+    <nav class="tabs" role="tablist" aria-label="Paneles de EV">
+      <button type="button" class="tab" role="tab" id="tab-conversation" data-tab="conversation" aria-controls="panel-conversation" aria-selected="true">Conversación<span class="tab-dot" hidden></span></button>
+      <button type="button" class="tab" role="tab" id="tab-music" data-tab="music" aria-controls="panel-music" aria-selected="false">Música<span class="tab-dot" hidden></span></button>
+      <button type="button" class="tab" role="tab" id="tab-commands" data-tab="commands" aria-controls="panel-commands" aria-selected="false">Comandos</button>
+    </nav>
+
+    <section class="panels">
+      <!-- Conversación -->
+      <div id="panel-conversation" class="panel panel-conversation" role="tabpanel" aria-labelledby="tab-conversation" data-panel="conversation">
+        <div id="logScroll" class="log-scroll">
+          <div id="logEmpty" class="empty-state">
+            <span class="empty-icon" aria-hidden="true">💬</span>
+            <p>Aún no hay conversación.</p>
+            <p class="muted">Di “Oye EV” o escribe un comando abajo.</p>
+          </div>
+          <div id="logList" class="log-list" aria-live="polite"></div>
+          <div id="typing" class="typing" hidden aria-hidden="true"><span></span><span></span><span></span></div>
+        </div>
+        <button id="jumpBtn" type="button" class="jump-btn" hidden>↓ Mensajes nuevos</button>
+      </div>
+
+      <!-- Música -->
+      <div id="panel-music" class="panel panel-music" role="tabpanel" aria-labelledby="tab-music" data-panel="music" hidden>
+        <div id="npCard" class="np-card" data-platform="none">
+          <div class="np-top">
+            <span class="platform-badge">
+              <svg class="pf-icon pf-spotify" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10" class="pf-fill"/><path class="pf-cut" d="M7 9.6c3.4-1 7.3-.7 10.2 1M7.6 12.7c2.7-.8 5.8-.5 8.1.9M8.2 15.6c2.1-.6 4.4-.4 6.2.7"/></svg>
+              <svg class="pf-icon pf-youtube" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="4" class="pf-fill"/><path class="pf-cut-fill" d="M10 9v6l5-3z"/></svg>
+              <svg class="pf-icon pf-none" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
+              <span id="npPlatform">Música</span>
+            </span>
+            <span id="npState" class="np-state">
+              <span class="np-bars" aria-hidden="true"><span></span><span></span><span></span></span>
+              <span id="npStateText">Sin reproducción</span>
+            </span>
+          </div>
+          <div id="npTitle" class="np-title">No hay nada sonando</div>
+          <div id="npArtist" class="np-artist">Pide “pon mi playlist” o “pon &lt;canción&gt;”.</div>
+
+          <div class="np-controls">
+            <button type="button" class="ctrl-btn" data-command="canción anterior" title="Canción anterior" aria-label="Canción anterior">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path class="fill" d="M19 20 9 12l10-8z"/><path d="M5 19V5"/></svg>
+            </button>
+            <button id="btnPlayPause" type="button" class="ctrl-btn primary" title="Reanudar la música" aria-label="Reanudar la música">
+              <svg class="ico-play" viewBox="0 0 24 24" aria-hidden="true"><path class="fill" d="M8 5v14l11-7z"/></svg>
+              <svg class="ico-pause" viewBox="0 0 24 24" aria-hidden="true"><rect class="fill" x="6" y="5" width="4" height="14" rx="1"/><rect class="fill" x="14" y="5" width="4" height="14" rx="1"/></svg>
+            </button>
+            <button type="button" class="ctrl-btn" data-command="siguiente canción" title="Siguiente canción" aria-label="Siguiente canción">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path class="fill" d="M5 4l10 8-10 8z"/><path d="M19 5v14"/></svg>
+            </button>
+          </div>
+
+          <button id="btnShuffle" type="button" class="shuffle-switch" role="switch" aria-checked="false" title="Activar el aleatorio">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16 3h5v5"/><path d="M4 20 21 3"/><path d="M21 16v5h-5"/><path d="M15 15l6 6"/><path d="M4 4l5 5"/></svg>
+            <span class="shuffle-label">Aleatorio</span>
+            <span id="shuffleState" class="shuffle-state">Desconocido</span>
+            <span class="switch-track" aria-hidden="true"><span class="switch-knob"></span></span>
+          </button>
+        </div>
+
+        <div class="playlist-actions">
+          <button type="button" class="action-card" data-command="pon mi playlist en aleatorio">
+            <span class="action-emoji" aria-hidden="true">🔀</span>
+            <span class="action-title">Mi playlist aleatoria</span>
+          </button>
+          <button type="button" class="action-card" data-command="pon mi playlist en orden">
+            <span class="action-emoji" aria-hidden="true">📜</span>
+            <span class="action-title">Mi playlist en orden</span>
+          </button>
+        </div>
+        <p class="hint">Spotify es la plataforma por defecto. Di “pon &lt;canción&gt; en YouTube” para usar YouTube.</p>
+      </div>
+
+      <!-- Comandos -->
+      <div id="panel-commands" class="panel panel-commands" role="tabpanel" aria-labelledby="tab-commands" data-panel="commands" hidden>
+        <label class="cmd-search">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
+          <input id="cmdSearch" type="search" placeholder="Buscar comando…" autocomplete="off" spellcheck="false" aria-label="Buscar comando" />
+        </label>
+        <div id="cmdList" class="cmd-list"></div>
+        <p id="cmdEmpty" class="cmd-empty" hidden>Sin resultados para esa búsqueda.</p>
+        <p class="hint">Haz clic en un comando para escribirlo abajo. Usa Tab para saltar entre los campos &lt;…&gt;.</p>
+      </div>
+    </section>
+
+    <!-- Entrada de texto -->
+    <div class="composer">
+      <input id="cmdInput" type="text" maxlength="2000" placeholder="Escribe un comando para EV…" autocomplete="off" spellcheck="false" aria-label="Comando para EV" />
+      <button id="btnSend" type="button" class="send-btn" title="Enviar (Enter)" aria-label="Enviar" disabled>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M22 2 11 13"/><path d="M22 2 15 22l-4-9-9-4z"/></svg>
+      </button>
+    </div>
+  </div>
+</body>
+</html>

@@ -9,11 +9,17 @@ export type SpawnFn = typeof nodeSpawn;
  * as an array, so a folder name can never be interpreted as a command.
  * Resolves true once the process started, false if it could not be started.
  */
-export function launchDetached(command: string, args: string[], spawnImpl: SpawnFn = nodeSpawn): Promise<boolean> {
+export function launchDetached(
+  command: string,
+  args: string[],
+  spawnImpl: SpawnFn = nodeSpawn,
+  /** Set when `args` already carry their quotes (explorer.exe needs its own quoting). */
+  options: { verbatim?: boolean } = {},
+): Promise<boolean> {
   return new Promise<boolean>((resolve) => {
     let child: ReturnType<SpawnFn>;
     try {
-      child = spawnImpl(command, args, { detached: true, stdio: "ignore", shell: false, windowsHide: false });
+      child = spawnImpl(command, args, { detached: true, stdio: "ignore", shell: false, windowsHide: false, windowsVerbatimArguments: options.verbatim ?? false });
     } catch {
       resolve(false);
       return;

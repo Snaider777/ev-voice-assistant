@@ -1,5 +1,8 @@
 import { createFakeSpawn } from "../helpers/fakeSpawn.js";
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach, afterAll } from "vitest";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { Assistant } from "../../src/core/assistant/index.js";
 import { UserRegistry } from "../../src/core/users/registry.js";
 import { createPrimaryProfile, createSecondaryProfile } from "../../src/core/users/defaults.js";
@@ -17,7 +20,10 @@ import { createAntigravityTools } from "../../src/tools/antigravity/tools.js";
 import { MockBrowserService } from "../../src/tools/browser/mock.js";
 import type { AppConfig } from "../../src/config/index.js";
 
-const mockConfig: AppConfig = {
+const memoryDir = fs.mkdtempSync(path.join(os.tmpdir(), "ev-test-"));
+afterAll(() => fs.rmSync(memoryDir, { recursive: true, force: true }));
+
+const mockConfig = {
   llm: { provider: "mock", model: "mock-model" },
   stt: { provider: "mock" },
   tts: { provider: "mock", voice: "default", speed: 1, pitch: 1, volume: 1 },
@@ -25,7 +31,7 @@ const mockConfig: AppConfig = {
   browser: { profileBase: "./data/browser", allowPersonalBrowser: true },
   permissions: { defaultMode: "NORMAL" },
   search: { provider: "mock", apiKey: null },
-  memory: { enabled: true, basePath: "./data/memory" },
+  memory: { enabled: true, basePath: memoryDir },
   language: "es",
   debugLogging: false,
   autoStart: false,
@@ -34,7 +40,7 @@ const mockConfig: AppConfig = {
     { id: "gemini-primary", label: "primera", accountIndex: 2, url: "https://gemini.google.com/u/2/app" },
     { id: "gemini-secondary", label: "segunda", accountIndex: 3, url: "https://gemini.google.com/u/3/app" },
   ],
-};
+} as unknown as AppConfig;
 
 describe("Improvements Verification — Conversation, Edge, Antigravity, Time & Files", () => {
   let assistant: Assistant;
@@ -52,7 +58,8 @@ describe("Improvements Verification — Conversation, Edge, Antigravity, Time & 
     tools.register(createGetTimeTool());
 
     const allowlist = new Allowlist([process.cwd()]);
-    const fsTools = createFilesystemTools(allowlist);
+    // A temporary home: the search never looks at real files
+    const fsTools = createFilesystemTools(allowlist, { homeDir: memoryDir, projectRoot: memoryDir, platform: "win32" });
     for (const t of Object.values(fsTools)) tools.register(t as any);
 
     const antigravityTools = createAntigravityTools(allowlist, { spawnImpl: createFakeSpawn().spawnImpl });
@@ -66,7 +73,7 @@ describe("Improvements Verification — Conversation, Edge, Antigravity, Time & 
       llm: new MockLLMProvider(),
       users,
       sessions,
-      memory: new MemoryStore({ basePath: "./data/memory" }),
+      memory: new MemoryStore({ basePath: memoryDir }),
       tools,
       permissions: new PermissionManager(),
       pronunciation: new PronunciationDictionary(),
@@ -87,7 +94,7 @@ describe("Improvements Verification — Conversation, Edge, Antigravity, Time & 
       for (const phrase of phrases) {
         const res = await assistant.handleText(phrase);
         expect(res.usedTool).toBe("get_time");
-        expect(res.text).toMatch(/Son las \d{1,2}:\d{2}\s*(?:a\.\s*m\.|p\.\s*m\.)/i);
+        expect(res.text).toMatch(/(?:Son las|Es la) \d{1,2}:\d{2}\s*(?:a\.\s*m\.|p\.\s*m\.)/i);
       }
     });
 
@@ -107,12 +114,12 @@ describe("Improvements Verification — Conversation, Edge, Antigravity, Time & 
     it("recognizes search for files without mandatory dot extension", async () => {
       const res = await assistant.handleText("busca el archivo package");
       expect(res.usedTool).toBe("search_files_fuzzy");
-    }, 30000); // usa el índice real de Windows Search: en frío puede tardar más de 5 s
+    });
 
     it("recognizes search for documents with folder specification", async () => {
       const res = await assistant.handleText("busca el documento tsconfig en la carpeta src");
       expect(res.usedTool).toBe("search_files_fuzzy");
-    }, 30000);
+    });
   });
 
   describe("Antigravity IDE Integration", () => {

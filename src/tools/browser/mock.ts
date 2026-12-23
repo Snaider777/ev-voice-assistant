@@ -1,5 +1,7 @@
 import type { BrowserAutomationService, BrowserPageInfo } from "./types.js";
 import path from "node:path";
+import { BrowserError } from "./errors.js";
+import type { WhatsAppMessenger } from "../messaging/types.js";
 
 interface MockTab {
   url: string;
@@ -137,6 +139,46 @@ export class MockBrowserService implements BrowserAutomationService {
 
   async fill(_userId: string, _selector: string, _value: string): Promise<void> {}
 
+  /** Forms filled and sent, per user. */
+  readonly forms = new Map<string, { fields: Record<string, string>; submitted: boolean }>();
+
+  async fillForm(userId: string, fields: Record<string, string>): Promise<Array<{ field: string; value: string }>> {
+    this.activeTab(userId);
+    this.forms.set(userId, { fields, submitted: false });
+    return Object.entries(fields).map(([field, value]) => ({ field, value }));
+  }
+
+  async submitForm(userId: string): Promise<BrowserPageInfo> {
+    const form = this.forms.get(userId);
+    if (!form || form.submitted) throw new BrowserError("NO_FORM", "No tengo ningún formulario rellenado para enviar.");
+    form.submitted = true;
+    const tab = this.activeTab(userId);
+    return { url: tab.url, title: tab.title };
+  }
+
+  // ── WhatsApp (mock) ──────────────────────────────────────────────────
+  /** Text left in the composer of each user. */
+  readonly whatsAppDrafts = new Map<string, { chat: string; text: string }>();
+  readonly whatsAppSent: Array<{ userId: string; chat: string; text: string }> = [];
+  /** Set by a test to make the next calls fail as the real page would. */
+  whatsAppError: BrowserError | null = null;
+
+  getWhatsApp(): WhatsAppMessenger {
+    const self = this; // eslint-disable-line @typescript-eslint/no-this-alias -- the returned object has its own `this`
+    return {
+      async writeDraft(userId, to, text) {
+        if (self.whatsAppError) throw self.whatsAppError;
+        self.whatsAppDrafts.set(userId, { chat: to, text });
+        return { chat: to };
+      },
+      async send(userId, { chat }, text) {
+        if (self.whatsAppError) throw self.whatsAppError;
+        self.whatsAppDrafts.delete(userId);
+        self.whatsAppSent.push({ userId, chat, text });
+      },
+    };
+  }
+
   async selectOption(_userId: string, _selector: string, _value: string): Promise<void> {}
 
   async scroll(_userId: string, _deltaY?: number): Promise<void> {}
@@ -157,16 +199,25 @@ export class MockBrowserService implements BrowserAutomationService {
     return "MockBrowser";
   }
 
+  private youTubePlaying = new Map<string, boolean>();
+
   async playYouTube(userId: string, query: string): Promise<BrowserPageInfo> {
     const url = `https://www.youtube.com/watch?v=mock-${encodeURIComponent(query)}`;
+    this.youTubePlaying.set(userId, true);
     return this.navigate(userId, url);
   }
 
-  async togglePlayPauseYouTube(_userId: string, _play?: boolean): Promise<boolean> {
-    return true;
+  async togglePlayPauseYouTube(userId: string, play?: boolean): Promise<boolean> {
+    const state = await this.getYouTubeState(userId);
+    if (!state) throw new BrowserError("NO_VIDEO", "No hay ningún video de YouTube abierto.");
+    const playing = play ?? !state.isPlaying;
+    this.youTubePlaying.set(userId, playing);
+    return playing;
   }
 
-  async setYouTubeVolume(_userId: string, _volume: number): Promise<void> {}
+  async setYouTubeVolume(userId: string, _volume: number): Promise<boolean> {
+    return (await this.getYouTubeState(userId)) !== null;
+  }
 
   async inspectYouTube(userId: string): Promise<import("./types.js").YouTubeStatusInfo> {
     await this.navigate(userId, "https://www.youtube.com");
@@ -191,7 +242,7 @@ export class MockBrowserService implements BrowserAutomationService {
   spotifyNotFound = new Set<string>();
 
   getSpotify(): import("./spotify.js").SpotifyPlayer {
-    const self = this;
+    const self = this; // eslint-disable-line @typescript-eslint/no-this-alias -- the returned object has its own `this`
     const snapshot = () => (self.spotifyState ? { ...self.spotifyState } : null);
     return {
       async playPlaylist(_u: string, url: string, mode: "shuffle" | "linear" | "default") {
@@ -232,7 +283,7 @@ export class MockBrowserService implements BrowserAutomationService {
   async getYouTubeState(userId: string): Promise<{ isPlaying: boolean; title: string } | null> {
     const s = this.getState(userId);
     const tab = s.tabs[s.activeIndex];
-    return tab && tab.url.includes("youtube.com/watch") ? { isPlaying: true, title: tab.title } : null;
+    return tab && tab.url.includes("youtube.com/watch") ? { isPlaying: this.youTubePlaying.get(userId) ?? true, title: tab.title } : null;
   }
 
   async skipYouTube(userId: string, direction: "next" | "previous"): Promise<BrowserPageInfo | null> {
@@ -261,6 +312,7 @@ export class MockBrowserService implements BrowserAutomationService {
       writePrompt: async () => {},
       sendPrompt: async () => {},
       isSessionActive: async () => true,
+      injectFile: async (_u: string, file: string, o?: { mode?: string }) => ({ modeUsed: o?.mode ?? "attachment", fileName: path.basename(file) }),
       setOption: async () => true,
     };
   }
@@ -283,6 +335,7 @@ export class MockBrowserService implements BrowserAutomationService {
       writePrompt: async () => {},
       sendPrompt: async () => {},
       isSessionActive: async () => true,
+      injectFile: async (_u: string, file: string, o?: { mode?: string }) => ({ modeUsed: o?.mode ?? "attachment", fileName: path.basename(file) }),
       setOption: async () => true,
       verifyActiveAccount: async () => ({ matched: true, detectedIndex: 2 }),
     };

@@ -75,7 +75,11 @@ describe("SQLite Assistant integration — FASE 6 §29", () => {
     await assistant.handleText("EV, recuerda que prefiero A");
     await assistant.handleText("EV, recuerda que prefiero B");
     expect(memory.recallForUser("alex").length).toBe(2);
-    await assistant.handleText("EV, borra toda mi memoria");
+    // Deleting everything cannot be undone, so EV asks first
+    const res = await assistant.handleText("EV, borra toda mi memoria");
+    expect(res.text).toMatch(/2 recuerdos.*¿Los borro\?/);
+    expect(memory.recallForUser("alex").length).toBe(2);
+    await assistant.handleText("Sí");
     expect(memory.recallForUser("alex").length).toBe(0);
     fs.rmSync(base, { recursive: true, force: true });
   });

@@ -44,8 +44,11 @@ describe("Filesystem tools §28", () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "ev-fs-"));
     const al = new Allowlist({ allowedRoots: [tmp] });
     const tools = createFilesystemTools(al);
-    await expect(tools["read_file"]!.execute({ path: "/etc/passwd" } as never)).rejects.toThrow(/PATH_NOT_ALLOWED/);
-    await expect(tools["create_file"]!.execute({ path: "../../evil.txt", content: "x" } as never)).rejects.toThrow();
+    expect(await tools["read_file"]!.execute({ path: "/etc/passwd" })).toMatchObject({ success: false, error: { code: "PATH_NOT_ALLOWED" } });
+    expect(await tools["create_file"]!.execute({ path: "../../evil.txt", content: "x" })).toMatchObject({
+      success: false,
+      error: { code: "PATH_NOT_ALLOWED" },
+    });
     fs.rmSync(tmp, { recursive: true, force: true });
   });
 

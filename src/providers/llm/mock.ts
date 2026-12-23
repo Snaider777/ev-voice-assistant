@@ -1,4 +1,4 @@
-import type { LLMProvider, ChatRequest, ChatResponse } from "./types.js";
+import { LLMError, type LLMProvider, type ChatRequest, type ChatResponse } from "./types.js";
 
 export interface MockLLMOptions {
   responses?: Map<string, string> | Record<string, string>;
@@ -13,6 +13,7 @@ export class MockLLMProvider implements LLMProvider {
   readonly name = "mock";
   private map: Map<string, string>;
   private defaultResponse: string;
+  private queue: ChatResponse[] = [];
 
   constructor(opts: MockLLMOptions = {}) {
     if (opts.responses instanceof Map) this.map = new Map(opts.responses);
@@ -25,7 +26,19 @@ export class MockLLMProvider implements LLMProvider {
     this.map.set(trigger.toLowerCase(), response);
   }
 
+  /** Queues exact responses (e.g. with tool calls); they are used before the canned ones. */
+  enqueue(...responses: ChatResponse[]): void {
+    this.queue.push(...responses);
+  }
+
   async chat(request: ChatRequest): Promise<ChatResponse> {
+    if (request.signal?.aborted) throw new LLMError("ABORTED", "Cancelé la consulta.");
+    const res = this.queue.shift() ?? this.canned(request);
+    if (res.content) request.onToken?.(res.content);
+    return res;
+  }
+
+  private canned(request: ChatRequest): ChatResponse {
     const lastUser = [...request.messages].reverse().find((m) => m.role === "user");
     const text = (lastUser?.content ?? "").toLowerCase();
 

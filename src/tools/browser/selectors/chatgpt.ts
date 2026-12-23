@@ -66,13 +66,13 @@ export const ChatGPTSelectors = {
     "div[data-message-author-role]",
     "div.text-base",
   ],
+  userTurns: "[data-message-author-role='user']",
+  /** CSS only: they run inside the page. The buttons are also found by their text. */
   thinkingToggle: [
-    "button[aria-label*='reason']",
-    "button[aria-label*='Think']",
-    "button[aria-label*='pensar']",
     "button[data-testid='composer-think-button']",
-    "button:has-text('Think')",
-    "button:has-text('Pensar')",
-    "button[data-testid='model-switcher-dropdown']",
+    "button[aria-label*='reason' i]",
+    "button[aria-label*='think' i]",
+    "button[aria-label*='pensar' i]",
+    "button[aria-label*='razon' i]",
   ],
 };

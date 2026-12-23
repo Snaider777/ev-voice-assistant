@@ -91,7 +91,48 @@ describe("WhisperServerSTT", () => {
   });
 });
 
+describe("WhisperServerSTT con una ruta equivocada", () => {
+  const down = vi.fn(async () => { throw new Error("down"); }) as unknown as typeof fetch;
+  it("una carpeta no cuenta como programa instalado", async () => {
+    const spawnImpl = vi.fn();
+    const stt = new WhisperServerSTT({ fetchImpl: down, spawnImpl: spawnImpl as never, serverPath: "src", modelPath: "package.json" });
+    expect(stt.isInstalled()).toBe(false);
+    expect(await stt.start()).toBe(false);
+    expect(spawnImpl).not.toHaveBeenCalled();
+  });
+  it("un archivo que no es un programa tampoco falla sin control", async () => {
+    const log: string[] = [];
+    const stt = new WhisperServerSTT({
+      fetchImpl: down,
+      spawnImpl: (() => { throw new Error("spawn EFTYPE"); }) as never,
+      serverPath: "package.json", modelPath: "package.json", log: (m) => log.push(m),
+    });
+    expect(await stt.start()).toBe(false);
+    expect(log.join(" ")).toContain("EFTYPE");
+  });
+  it("un programa que no se puede abrir no cierra EV: queda Vosk", async () => {
+    const log: string[] = [];
+    const child = Object.assign(new EventEmitter(), { killed: false, kill: vi.fn() });
+    const stt = new WhisperServerSTT({
+      fetchImpl: down,
+      spawnImpl: (() => { setTimeout(() => child.emit("error", new Error("spawn ENOENT")), 5); return child; }) as never,
+      serverPath: "package.json", modelPath: "package.json", startupTimeoutMs: 10_000, log: (m) => log.push(m),
+    });
+    expect(await stt.start()).toBe(false);
+    expect(log.join(" ")).toContain("ENOENT");
+    expect(stt.isReady()).toBe(false);
+  });
+});
+
 describe("UtteranceBuffer", () => {
+  it("reset() olvida también lo que sonó antes de la orden", () => {
+    const buf = new UtteranceBuffer(100, 100);
+    buf.push(Buffer.from([1, 2]));
+    buf.reset();
+    buf.push(Buffer.from([3, 4]));
+    buf.begin();
+    expect([...buf.take()]).toEqual([3, 4]);
+  });
   it("incluye el pre-roll al comenzar y reinicia tras take()", () => {
     const buf = new UtteranceBuffer(4, 100);
     buf.push(Buffer.from([1, 2]));

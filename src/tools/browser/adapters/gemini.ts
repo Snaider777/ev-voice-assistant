@@ -1,7 +1,11 @@
 import type { WebAIAdapter, ConversationItem, ReadConversationResult, ExtractedMessage } from "./base.js";
-import type { WebAIBrowserController } from "../controllers/base.js";
+import type { BrowserPageLike, WebAIBrowserController } from "../controllers/base.js";
 import { GeminiSelectors } from "../selectors/gemini.js";
 import { FileInjector } from "../ai/fileInjector.js";
+import { submitComposer, writeComposer } from "../ai/composer.js";
+import type { Allowlist } from "../../../security/allowlist.js";
+import { gotoOrFail, hostMatches, waitUntil } from "../navigation.js";
+import { rankTitles } from "../text.js";
 
 export interface GeminiAccountConfig {
   id: string;
@@ -10,52 +14,60 @@ export interface GeminiAccountConfig {
   url: string;
 }
 
+const DEFAULT_ACCOUNT: GeminiAccountConfig = { id: "gemini-primary", label: "principal", accountIndex: 0, url: "https://gemini.google.com/app" };
+
+function conversationId(url: string): string | null {
+  return /\/app\/([^/?#]+)/.exec(url)?.[1] ?? null;
+}
+
 export class GeminiAdapter implements WebAIAdapter {
   readonly providerName = "gemini";
   private browserController: WebAIBrowserController;
   private accounts: GeminiAccountConfig[];
-  private activeAccount: GeminiAccountConfig;
+  /** Account chosen by each user; the first one configured is the default. */
+  private chosen = new Map<string, GeminiAccountConfig>();
+  private defaultAccount: GeminiAccountConfig;
 
   constructor(
     controller: WebAIBrowserController,
-    accounts: GeminiAccountConfig[] = [
-      { id: "gemini-primary", label: "principal", accountIndex: 0, url: "https://gemini.google.com/app" },
-    ]
+    accounts: GeminiAccountConfig[] = [],
+    private readonly options: { allowlist?: Allowlist } = {}
   ) {
     this.browserController = controller;
-    this.accounts = accounts.length > 0 ? accounts : [{ id: "gemini-primary", label: "principal", accountIndex: 0, url: "https://gemini.google.com/app" }];
-    this.activeAccount = accounts[0]!;
+    this.accounts = accounts.length > 0 ? accounts : [DEFAULT_ACCOUNT];
+    this.defaultAccount = this.accounts[0]!;
   }
 
-  getActiveAccount(): GeminiAccountConfig {
-    return this.activeAccount;
+  getActiveAccount(userId?: string): GeminiAccountConfig {
+    return (userId !== undefined && this.chosen.get(userId)) || this.defaultAccount;
   }
 
-  setActiveAccount(accountIdentifierOrNumber: string | number): GeminiAccountConfig {
+  /** With `userId`, only that user changes account. Without it, the default for everyone changes. */
+  setActiveAccount(accountIdentifierOrNumber: string | number, userId?: string): GeminiAccountConfig {
     const raw = String(accountIdentifierOrNumber).toLowerCase().trim();
-    if (raw === "2" || raw === "segunda" || raw === "dos" || raw.includes("secundar")) {
-      this.activeAccount = this.accounts[1] || this.accounts[0]!;
-    } else {
-      this.activeAccount = this.accounts[0]!;
-    }
-    return this.activeAccount;
+    const second = raw === "2" || raw === "segunda" || raw === "dos" || raw.includes("secundar");
+    const account = (second && this.accounts[1]) || this.accounts[0]!;
+    if (userId === undefined) this.defaultAccount = account;
+    else this.chosen.set(userId, account);
+    return account;
   }
 
   async open(userId: string, options?: { account?: string | number }): Promise<void> {
     if (options?.account !== undefined) {
-      this.setActiveAccount(options.account);
+      this.setActiveAccount(options.account, userId);
     }
-    const page = await this.browserController.getGeminiPage(userId, this.activeAccount.url);
+    const account = this.getActiveAccount(userId);
+    const page = await this.browserController.getGeminiPage(userId, account.url);
     // Si la pestaña de Gemini ya abierta está en otra cuenta (/u/N distinto), cambiar a la configurada.
     const current = page.url().match(/\/u\/(\d+)\//);
     const currentIndex = current ? parseInt(current[1]!, 10) : 0;
-    if (currentIndex !== this.activeAccount.accountIndex) {
-      await page.goto(this.activeAccount.url, { waitUntil: "domcontentloaded" }).catch(() => {});
+    if (currentIndex !== account.accountIndex) {
+      await gotoOrFail(page, account.url);
     }
   }
 
   async isSessionActive(userId: string): Promise<boolean> {
-    const page = await this.browserController.getGeminiPage(userId, this.activeAccount.url);
+    const page = await this.browserController.getGeminiPage(userId, this.getActiveAccount(userId).url);
     return await page.evaluate((selectors) => {
       const hasComposer = selectors.some((s: string) => !!document.querySelector(s));
       const hasSignIn = document.querySelector("a[href*='accounts.google.com'], button[aria-label*='Sign in']");
@@ -64,129 +76,79 @@ export class GeminiAdapter implements WebAIAdapter {
   }
 
   async verifyActiveAccount(userId: string): Promise<{ matched: boolean; detectedIndex?: number; message?: string }> {
-    const page = await this.browserController.getGeminiPage(userId, this.activeAccount.url);
+    const page = await this.browserController.getGeminiPage(userId, this.getActiveAccount(userId).url);
     const url = page.url();
     const match = url.match(/\/u\/(\d+)\//);
     const detectedIndex = match ? parseInt(match[1]!, 10) : undefined;
 
-    if (detectedIndex !== undefined && detectedIndex !== this.activeAccount.accountIndex) {
+    if (detectedIndex !== undefined && detectedIndex !== this.getActiveAccount(userId).accountIndex) {
       return {
         matched: false,
         detectedIndex,
-        message: `En Brave, Gemini abrió la cuenta /u/${detectedIndex}/ y no la configurada (/u/${this.activeAccount.accountIndex}/). Inicia sesión con esa cuenta de Google en Brave o ajusta "geminiAccounts" en config/default.json.`,
+        message: `En Brave, Gemini abrió la cuenta /u/${detectedIndex}/ y no la configurada (/u/${this.getActiveAccount(userId).accountIndex}/). Inicia sesión con esa cuenta de Google en Brave o ajusta "geminiAccounts" en config/default.json.`,
       };
     }
     return { matched: true, detectedIndex };
   }
 
   async newChat(userId: string): Promise<void> {
-    const page = await this.browserController.getGeminiPage(userId, this.activeAccount.url);
+    const account = this.getActiveAccount(userId);
+    const page = await this.browserController.getGeminiPage(userId, account.url);
     for (const sel of GeminiSelectors.newChatButton) {
-      try {
-        const btn = await page.waitForSelector(sel, { timeout: 1500 });
-        if (btn) {
-          await page.click(sel);
-          return;
-        }
-      } catch {}
+      const clicked = await page.click(sel, { timeout: 1000 }).then(() => true, () => false);
+      if (clicked && (await waitUntil(async () => !conversationId(page.url()), 3000))) return;
     }
-    await page.goto(this.activeAccount.url, { waitUntil: "domcontentloaded" });
+    await gotoOrFail(page, account.url);
   }
 
   async searchConversations(userId: string, query: string): Promise<ConversationItem[]> {
-    const page = await this.browserController.getGeminiPage(userId, this.activeAccount.url);
-    const qLower = query.toLowerCase().trim();
-
-    const items = await page.evaluate((selectors) => {
-      const results: Array<{ title: string; href: string }> = [];
-      const seen = new Set<string>();
-
-      for (const sel of selectors) {
-        const els = Array.from(document.querySelectorAll(sel));
-        for (const el of els) {
-          const a = el as HTMLAnchorElement;
-          const href = a.href || "";
-          const title = (a.innerText || a.getAttribute("aria-label") || "").trim();
-          if (title && href && !seen.has(href)) {
-            seen.add(href);
-            results.push({ title, href });
-          }
-        }
-      }
-      return results;
-    }, GeminiSelectors.conversationLinks);
-
-    const matched = items.filter((item) => {
-      const t = item.title.toLowerCase();
-      return t.includes(qLower) || qLower.split(" ").some((w) => w.length > 3 && t.includes(w));
-    });
-
-    return (matched.length > 0 ? matched : items.slice(0, 5)).map((m) => ({
-      title: m.title,
-      href: m.href,
-      id: m.href.split("/app/")[1] || m.href,
-    }));
+    const page = await this.browserController.getGeminiPage(userId, this.getActiveAccount(userId).url);
+    return rankTitles(await this.listLinks(page), query).map((m) => ({ title: m.title, href: m.href, id: conversationId(m.href) ?? m.href }));
   }
 
+  private listLinks(page: BrowserPageLike): Promise<Array<{ title: string; href: string }>> {
+    return page.evaluate((selector: string) => {
+      const seen = new Set<string>();
+      return Array.from(document.querySelectorAll(selector))
+        .map((el) => el as HTMLAnchorElement)
+        .map((a) => ({ title: (a.innerText || a.getAttribute("aria-label") || "").trim(), href: a.href || "" }))
+        .filter((l) => l.title && l.href && !seen.has(l.href) && !!seen.add(l.href));
+    }, GeminiSelectors.conversationLinks.join(", "));
+  }
+
+  /** Opens a conversation by id, address or title. True only if Gemini ends up in it. */
   async selectConversation(userId: string, identifierOrTitle: string): Promise<boolean> {
-    const page = await this.browserController.getGeminiPage(userId, this.activeAccount.url);
-    const target = identifierOrTitle.toLowerCase().trim();
-
-    if (identifierOrTitle.startsWith("http") || /^[0-9a-f-]+$/i.test(identifierOrTitle)) {
-      const url = identifierOrTitle.startsWith("http")
-        ? identifierOrTitle
-        : `https://gemini.google.com/u/${this.activeAccount.accountIndex}/app/${identifierOrTitle}`;
-      await page.goto(url, { waitUntil: "domcontentloaded" });
-      return true;
-    }
-
-    const clicked = await page.evaluate(
-      ({ titleTarget, selectors }: { titleTarget: string; selectors: string[] }) => {
-        for (const sel of selectors) {
-          const els = Array.from(document.querySelectorAll(sel));
-          for (const el of els) {
-            const a = el as HTMLAnchorElement;
-            const text = (a.innerText || a.getAttribute("aria-label") || "").toLowerCase().trim();
-            if (text.includes(titleTarget) || titleTarget.includes(text)) {
-              a.click();
-              return true;
-            }
-          }
-        }
-        return false;
-      },
-      { titleTarget: target, selectors: GeminiSelectors.conversationLinks }
-    );
-
-    return Boolean(clicked);
+    const account = this.getActiveAccount(userId);
+    const page = await this.browserController.getGeminiPage(userId, account.url);
+    const wanted = identifierOrTitle.trim();
+    let url: string | undefined;
+    if (/^[0-9a-f]{16,}$/i.test(wanted)) url = `https://gemini.google.com/u/${account.accountIndex}/app/${wanted}`;
+    else if (/^https?:/i.test(wanted)) url = hostMatches(wanted, "gemini.google.com") ? wanted : undefined;
+    else url = rankTitles(await this.listLinks(page), wanted)[0]?.href;
+    const id = url && conversationId(url);
+    if (!url || !id) return false;
+    await gotoOrFail(page, url);
+    return Boolean(await waitUntil(async () => conversationId(page.url()) === id, 3000));
   }
 
   async readConversation(
     userId: string,
     options?: { maxMessages?: number; summaryOnly?: boolean; range?: { start: number; count: number } }
   ): Promise<ReadConversationResult> {
-    const page = await this.browserController.getGeminiPage(userId, this.activeAccount.url);
+    const page = await this.browserController.getGeminiPage(userId, this.getActiveAccount(userId).url);
 
     const data = await page.evaluate(() => {
-      const queryEls = Array.from(document.querySelectorAll("user-query, div.query-content"));
-      const responseEls = Array.from(document.querySelectorAll("model-response, div.response-content, div.model-response-text"));
-      const msgs: Array<{ role: string; text: string }> = [];
-
-      const count = Math.max(queryEls.length, responseEls.length);
-      for (let i = 0; i < count; i++) {
-        if (queryEls[i]) {
-          const t = (queryEls[i] as HTMLElement).innerText?.trim();
-          if (t) msgs.push({ role: "user", text: t });
-        }
-        if (responseEls[i]) {
-          const t = (responseEls[i] as HTMLElement).innerText?.trim();
-          if (t) msgs.push({ role: "assistant", text: t });
-        }
-      }
-
+      const turns = Array.from(document.querySelectorAll("user-query, model-response"));
+      const found = turns.length > 0 ? turns : Array.from(document.querySelectorAll("div.query-content, div.response-content, div.model-response-text"));
       return {
         title: document.title.replace(/\s*-\s*Gemini$/i, "").trim(),
-        messages: msgs,
+        messages: found
+          .filter((el) => !found.some((other) => other !== el && other.contains(el)))
+          .map((el) => ({
+            role: el.matches("user-query, div.query-content") ? "user" : "assistant",
+            text: ((el as HTMLElement).innerText || "").trim(),
+          }))
+          .filter((m) => m.text),
       };
     });
 
@@ -216,71 +178,12 @@ export class GeminiAdapter implements WebAIAdapter {
   }
 
   async writePrompt(userId: string, promptText: string): Promise<void> {
-    const page = await this.browserController.getGeminiPage(userId, this.activeAccount.url);
-
-    for (const sel of GeminiSelectors.composer) {
-      try {
-        const el = await page.waitForSelector(sel, { timeout: 1500 });
-        if (el) {
-          const ok = await page.evaluate(
-            ({ text, selector }: { text: string; selector: string }) => {
-              const node = document.querySelector(selector) as HTMLElement;
-              if (node) {
-                node.focus();
-                const p = node.querySelector("p");
-                if (p) {
-                  p.textContent = text;
-                } else {
-                  node.innerText = text;
-                }
-                node.dispatchEvent(new Event("input", { bubbles: true, cancelable: true }));
-                node.dispatchEvent(new Event("change", { bubbles: true, cancelable: true }));
-                try {
-                  node.dispatchEvent(new InputEvent("input", { bubbles: true, cancelable: true, inputType: "insertText", data: text }));
-                } catch {}
-                return true;
-              }
-              return false;
-            },
-            { text: promptText, selector: sel }
-          );
-          if (ok) return;
-        }
-      } catch {}
-    }
-
-    throw new Error("UI_CALIBRATION_REQUIRED: No pude localizar el cuadro de texto de Gemini.");
+    await writeComposer(await this.browserController.getGeminiPage(userId, this.getActiveAccount(userId).url), GeminiSelectors.composer, promptText, "Gemini");
   }
 
+  /** Resolves only when the message appears in the conversation. */
   async sendPrompt(userId: string): Promise<void> {
-    const page = await this.browserController.getGeminiPage(userId, this.activeAccount.url);
-
-    for (const sel of GeminiSelectors.sendButton) {
-      try {
-        const btn = await page.waitForSelector(sel, { timeout: 1500 });
-        if (btn) {
-          await page.click(sel);
-          return;
-        }
-      } catch {}
-    }
-
-    // Fallback: presionar Enter en el composer
-    for (const compSel of GeminiSelectors.composer) {
-      try {
-        const comp = await page.waitForSelector(compSel, { timeout: 1000 });
-        if (comp) {
-          await page.click(compSel);
-          const p = page as any;
-          if (p.keyboard?.press) {
-            await p.keyboard.press("Enter");
-            return;
-          }
-        }
-      } catch {}
-    }
-
-    throw new Error("UI_CALIBRATION_REQUIRED: No pude localizar el botón de enviar en Gemini.");
+    await submitComposer(await this.browserController.getGeminiPage(userId, this.getActiveAccount(userId).url), GeminiSelectors, "Gemini");
   }
 
   async injectFile(
@@ -288,7 +191,7 @@ export class GeminiAdapter implements WebAIAdapter {
     filePath: string,
     options?: { mode?: "attachment" | "paste"; instruction?: string }
   ): Promise<{ modeUsed: "attachment" | "paste"; fileName: string }> {
-    const page = await this.browserController.getGeminiPage(userId, this.activeAccount.url);
+    const page = await this.browserController.getGeminiPage(userId, this.getActiveAccount(userId).url);
     const result = await FileInjector.inject(
       page,
       filePath,
@@ -297,7 +200,7 @@ export class GeminiAdapter implements WebAIAdapter {
         attachButton: GeminiSelectors.attachButton,
         composer: GeminiSelectors.composer,
       },
-      options
+      { ...options, allowlist: this.options.allowlist }
     );
     return {
       modeUsed: result.modeUsed,
@@ -306,7 +209,7 @@ export class GeminiAdapter implements WebAIAdapter {
   }
 
   async setOption(userId: string, key: string, value: unknown): Promise<boolean> {
-    const page = await this.browserController.getGeminiPage(userId, this.activeAccount.url);
+    const page = await this.browserController.getGeminiPage(userId, this.getActiveAccount(userId).url);
     const targetVal = String(value).toLowerCase();
 
     if (key === "model" || key === "thinking" || key === "razonamiento") {

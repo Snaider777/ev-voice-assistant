@@ -3,9 +3,13 @@ export interface SpeakerIdentificationResult {
   confidence: number; // 0..1
 }
 
+/**
+ * Speaker recognition (§6, phase 9). No engine is included yet: EV runs without this service and says that it
+ * cannot recognize voices. A real one must compare voice embeddings; never answer from the words said.
+ */
 export interface SpeakerIdentificationService {
   readonly name: string;
-  /** Enroll a user with voice sample (mock stores label) */
+  /** Stores the voice of a user. Rejects when the sample is not usable. */
   enroll(userId: string, audio: Uint8Array): Promise<void>;
   /** Identify speaker from audio */
   identify(audio: Uint8Array): Promise<SpeakerIdentificationResult>;

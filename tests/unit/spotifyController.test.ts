@@ -83,3 +83,44 @@ describe("SpotifyController.setShuffleOnPage", () => {
     expect(f.clicks.n).toBe(0);
   });
 });
+
+describe("SpotifyController.playSearch", () => {
+  /** Search page where the row button toggles: it pauses the song that is already playing. */
+  function searchPage(opts: { playing: string; works?: boolean }) {
+    const state = { title: opts.playing, isPlaying: opts.playing !== "" };
+    const button = {
+      first: () => button,
+      getAttribute: async () => (state.isPlaying && state.title === "Lofi" ? "Pausar Lofi" : "Reproducir Lofi"),
+      click: vi.fn(async () => {
+        if (opts.works === false) return;
+        state.isPlaying = !(state.isPlaying && state.title === "Lofi");
+        state.title = "Lofi";
+      }),
+    };
+    const row = { first: () => row, waitFor: async () => {}, hover: async () => {}, innerText: async () => "1\nLofi\nArtista", locator: () => button };
+    const page = {
+      url: () => "https://open.spotify.com/",
+      goto: async () => ({ status: () => 200 }),
+      locator: () => row,
+      evaluate: async (script: string) =>
+        script.includes("login-button") ? false : { title: state.title, artist: "Artista", playLabel: state.isPlaying ? "Pausar" : "Reproducir", shuffleLabel: null },
+    };
+    return { ctrl: new SpotifyController({ getSpotifyPage: async () => page } as never, async () => {}), state, button };
+  }
+
+  it("does not pause the song that is already playing", async () => {
+    const f = searchPage({ playing: "Lofi" });
+    expect(await f.ctrl.playSearch("alex", "Lofi")).toMatchObject({ title: "Lofi", isPlaying: true });
+    expect(f.button.click).not.toHaveBeenCalled();
+  });
+
+  it("starts it when another song is playing", async () => {
+    const f = searchPage({ playing: "Otra" });
+    expect(await f.ctrl.playSearch("alex", "Lofi")).toMatchObject({ title: "Lofi", isPlaying: true });
+    expect(f.button.click).toHaveBeenCalledTimes(1);
+  });
+
+  it("says so when the requested song never starts", async () => {
+    await expect(searchPage({ playing: "Otra", works: false }).ctrl.playSearch("alex", "Lofi")).rejects.toThrow(/PLAYBACK_NOT_CONFIRMED/);
+  });
+});

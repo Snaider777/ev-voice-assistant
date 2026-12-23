@@ -11,6 +11,8 @@
  *  - Sin plataforma → "default" (la decide la configuración, hoy Spotify).
  */
 
+import { commandText, fold } from "../text.js";
+
 export type MusicPlatform = "spotify" | "youtube" | "default";
 export type PlaylistMode = "shuffle" | "linear" | "default";
 
@@ -25,8 +27,6 @@ export type MusicIntent =
   | { kind: "now_playing" }
   | { kind: "youtube_option"; option: string };
 
-const WAKE_PREFIX = /^(?:(?:oye|hola|hey)\s+)?(?:ev|ivi|ivy|eve)\b[,.\s]*/i;
-
 /** Normaliza variantes de reconocimiento de voz de palabras clave de música. */
 export function normalizeMusicVocabulary(input: string): string {
   return input
@@ -35,15 +35,10 @@ export function normalizeMusicVocabulary(input: string): string {
     .replace(/\b(?:pl[ae]y\s*l[iy]st|plei\s*list|pley\s*list|pleilist|playlis)\b/gi, "playlist");
 }
 
-function stripAccents(s: string): string {
-  return s.normalize("NFD").replace(/[̀-ͯ]/g, "");
-}
-
 function clean(input: string): string {
-  return normalizeMusicVocabulary(input.normalize("NFC").trim())
-    .replace(WAKE_PREFIX, "")
-    .replace(/^por\s+favor[,\s]+/i, "")
+  return normalizeMusicVocabulary(commandText(input))
     .replace(/[¿?¡!]+/g, "")
+    .replace(/[\s,]+por\s+favor[.\s]*$/i, "")
     .trim();
 }
 
@@ -57,44 +52,46 @@ function detectMode(l: string): PlaylistMode {
 }
 
 const PLAY_VERB =
-  /^(?:(?:me\s+)?(?:puedes?|podrias?)\s+)?(?:pon(?:me|er|e|ga)?|reproduc(?:e|ir|eme|i)|toca(?:r|me)?|dale\s+play\s+a|quiero\s+(?:escuchar|oir|ver)|ponle|busca(?:r|me)?)\s+/;
+  /^(?:pon(?:me|er|e|ga)?|reproduc(?:e|ir|eme|i)|toca(?:r|me)?|dale\s+play\s+a|quiero\s+(?:escuchar|oir|ver)|ponle|busca(?:r|me)?)\s+/;
 
 /** Frases que contienen "pon/reproduce" pero NO son música. */
 const NOT_MUSIC =
-  /\b(?:volumen|alarma|recordatorio|temporizador|timer|parentesis|chatgpt|gemini|antigravity|prompt|borrador|archivo|documento|carpeta|pdf|excel|word|clima|tiempo|temperatura|brillo|luz|hora|noticias|precio|correo|mensaje|whatsapp|compras|tareas)\b|\bpon(?:te)?\s+en\s+pausa\b|\bponte\b/;
+  /\b(?:volumen|alarma|recordatorio|temporizador|timer|parentesis|chatgpt|gemini|antigravity|prompt|borrador|archivo|documento|carpeta|pdf|excel|word|clima|tiempo|temperatura|brillo|luz|hora|noticias|precio|correo|mensaje|whatsapp|compras|tareas|informacion|nota|notas)\b|\bpon(?:te)?\s+en\s+pausa\b|\bponte\b/;
+
+/** What follows "pon", "toca" or "quiero escuchar" when it is not the name of a song: "ponme un ejemplo", "toca ir al médico". */
+const NOT_A_TITLE =
+  /^(?:(?:un|una|unos|unas|el|la|los|las|mi|mis|tu|tus|su|sus|este|esta|esto|eso|ese|esa|mas|menos|mucha?|un\s+poco\s+de)\s+)?(?:ejemplos?|preguntas?|opinion|respuestas?|historias?|cuentos?|chistes?|noticias|atencion|cuidado|fecha|nombre|titulo|modo|pantalla|fondo|mesa|cafe|agua|cita|reunion|ejercicios?|examen|retos?|dinero|ganas|esfuerzo|punto|puntos|coma|acento|limites?|orden|prueba|filtro|filtros|contrasena|clave|pin|lo\s+que|que)\b|^(?:al\s+dia|al\s+tanto|al\s+corriente|en\s+(?:marcha|contacto|orden|practica|contexto|mi\s+lugar|espera)|de\s+pie|a\s+(?:trabajar|prueba|cargar)|(?:en\s+)?silencio|esto|eso|ahi|aqui)\b|^(?:me|te|le|lo|la)\s|^[a-z]*(?:ar|er|ir)(?:me|te|lo|la|le|se)?\s+(?:al?|el|la|los|las|un|una|que|con|en|mi|de)\b/;
 
 export function parseMusicIntent(input: string): MusicIntent | null {
   const text = clean(input);
   if (!text) return null;
   // Se trabaja sobre una versión sin tildes; `text` conserva el original para la consulta.
-  const l = stripAccents(text.toLowerCase());
+  const l = fold(text);
 
   // ── Controles directos ───────────────────────────────────────────────
-  if (/^(?:(?:pon(?:le)?\s+)?pausa|paus(?:a|ar|alo|ala|e)|para|deten)\b.*\b(?:musica|cancion|video|spotify|youtube|reproduccion)\b/.test(l) ||
-      /^(?:pon(?:le)?\s+pausa|pausa(?:la|lo)?|pausar)$/.test(l)) {
+  if (/^(?:(?:pon(?:le)?\s+)?pausa|paus(?:a|ar|e)|para|deten|quita)(?:\s+(?:a|en))?\s+(?:la\s+|el\s+|esta\s+|este\s+)?(?:musica|cancion|video|spotify|youtube|reproduccion)(?:\s+(?:de|en)\s+(?:spotify|youtube))?$/.test(l) ||
+      /^(?:pon(?:le)?\s+pausa|pausa(?:la|lo)?|pausar|pausalo|pausala)$/.test(l)) {
     return { kind: "pause" };
   }
-  if ((/^(?:dale\s+play|play|reanuda(?:la|lo|r)?|quita\s+la\s+pausa|sigue\s+(?:con\s+)?la\s+musica)\b/.test(l) ||
+  if ((/^(?:dale\s+play|play|reanuda(?:la|lo|r)?|quita\s+la\s+pausa|sigue\s+(?:con\s+)?la\s+musica)(?:\s+(?:a\s+|en\s+)?(?:la\s+|el\s+)?(?:musica|cancion|video|reproduccion|spotify|youtube))?$/.test(l) ||
        /^continua(?:r)?(?:\s+(?:la|con\s+la)\s+(?:musica|cancion|reproduccion))?$/.test(l)) &&
       !/\bplaylist\b/.test(l)) {
     return { kind: "resume" };
   }
-  if (/^(?:la\s+)?(?:siguiente|proxima)(?:\s+cancion|\s+tema|\s+video)?$/.test(l) ||
-      /\b(?:siguiente|proxima)\s+(?:cancion|rola|tema)\b/.test(l) ||
+  if (/^(?:la\s+|el\s+)?(?:siguiente|proxima)(?:\s+(?:cancion|rola|tema|video))?$/.test(l) ||
+      /^(?:pon(?:me)?|pasa\s+a|reproduce|dame|salta\s+a)\s+(?:la\s+|el\s+)?(?:siguiente|proxima)(?:\s+(?:cancion|rola|tema|video))?$/.test(l) ||
       /^(?:pon\s+)?otra\s+(?:cancion|rola)$/.test(l) ||
       /^(?:salta(?:te)?|saltala|cambia)\s+(?:esta\s+|la\s+)?(?:cancion|rola)\b/.test(l) ||
       /^(?:pasa\s+a\s+la\s+siguiente|next)$/.test(l)) {
     return { kind: "next" };
   }
-  if (/\b(?:cancion|rola|tema)\s+anterior\b/.test(l) ||
+  if (/^(?:(?:pon(?:me)?|regresa\s+a|vuelve\s+a|reproduce)\s+)?(?:la\s+|el\s+)?(?:cancion|rola|tema|video)\s+anterior$/.test(l) ||
       /^(?:pon\s+|regresa\s+a\s+|vuelve\s+a\s+)?la\s+anterior(?:\s+cancion)?$/.test(l) ||
       /^(?:anterior|previous)$/.test(l)) {
     return { kind: "previous" };
   }
-  if (/\b(?:que|cual)\s+(?:cancion\s+)?(?:esta|es\s+la\s+que\s+esta)\s+sonando\b/.test(l) ||
-      /\bque\s+(?:suena|esta\s+sonando)\b/.test(l) ||
-      /\bcomo\s+se\s+llama\s+(?:esta|la)\s+cancion\b/.test(l) ||
-      /\bque\s+cancion\s+es\s+esta\b/.test(l)) {
+  if (/^(?:dime\s+)?(?:que|cual)\s+(?:cancion\s+|musica\s+|tema\s+)?(?:suena|esta\s+sonando|es\s+la\s+que\s+(?:esta\s+sonando|suena))(?:\s+(?:ahora|en\s+(?:spotify|youtube)))?$/.test(l) ||
+      /^(?:dime\s+)?(?:como\s+se\s+llama\s+(?:esta|la)\s+cancion(?:\s+que\s+(?:suena|esta\s+sonando))?|que\s+cancion\s+es(?:\s+esta)?)$/.test(l)) {
     return { kind: "now_playing" };
   }
 
@@ -119,8 +116,8 @@ export function parseMusicIntent(input: string): MusicIntent | null {
   }
 
   // ── Playlist del usuario ─────────────────────────────────────────────
-  const playlistVerb = /\b(?:pon|ponme|reproduce|toca|dale|quiero\s+escuchar|inicia|empieza|arranca)\b/.test(l) ||
-    (/\babre\b/.test(l) && /\b(?:playlist|lista\s+de\s+reproduccion)\b/.test(l));
+  const playlistVerb = /^(?:pon(?:er|me|ga)?|reproduc(?:e|ir)|toca|dale(?:\s+play)?(?:\s+a)?|quiero\s+(?:escuchar|oir)|inicia|empieza|arranca)\b/.test(l) ||
+    /^abr(?:e|ir)\b.*\b(?:playlist|lista\s+de\s+reproduccion)\b/.test(l);
   if (mentionsPlaylist && playlistVerb && !NOT_MUSIC.test(l)) {
     return { kind: "play_playlist", mode: detectMode(l) };
   }
@@ -141,7 +138,7 @@ export function parseMusicIntent(input: string): MusicIntent | null {
   // "busca X" sin plataforma ni palabra "canción" no es música (lo maneja la búsqueda web)
   if (isSearchVerb && platform === "default" && !/\b(?:cancion|rola|tema)\b/.test(l)) return null;
 
-  // stripAccents conserva la longitud de las letras base salvo combinaciones raras;
+  // fold conserva la longitud de las letras base salvo combinaciones raras;
   // recortamos sobre `text` usando la longitud del verbo normalizado.
   let query = text.slice(verb[0].length).trim();
   query = query
@@ -154,10 +151,13 @@ export function parseMusicIntent(input: string): MusicIntent | null {
     .replace(/[.,;]+$/, "")
     .trim();
 
-  const plainQuery = stripAccents(query.toLowerCase());
+  const plainQuery = fold(query);
   if (!query || query.length < 2 || /^(?:musica|cancion|algo|un\s+video|en\s+spotify|en\s+youtube)$/.test(plainQuery)) {
     // "pon música en spotify" sin canción → playlist del usuario
     return platform === "youtube" ? null : { kind: "play_playlist", mode: detectMode(l) };
   }
+  // Without a word about music, the rest must look like a title
+  const aboutMusic = platform !== "default" || /\b(?:cancion|canciones|rola|tema|musica|album|disco)\b/.test(l);
+  if (!aboutMusic && (NOT_A_TITLE.test(plainQuery) || plainQuery.split(/\s+/).length > 9)) return null;
   return { kind: "play_query", query, platform };
 }

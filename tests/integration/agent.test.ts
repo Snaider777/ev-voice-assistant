@@ -1,122 +1,75 @@
-import { describe, it, expect } from "vitest";
-import { loadConfig } from "../../src/config/index.js";
-import { createLogger } from "../../src/logging/index.js";
-import { UserRegistry } from "../../src/core/users/registry.js";
-import { createPrimaryProfile, createSecondaryProfile } from "../../src/core/users/defaults.js";
-import { SessionManager } from "../../src/core/users/session.js";
-import { PronunciationDictionary } from "../../src/core/users/pronunciation.js";
-import { SQLiteMemoryStore } from "../../src/core/memory/sqlite.js";
-import { ToolRegistry } from "../../src/tools/registry.js";
-import { createGetTimeTool } from "../../src/tools/builtins.js";
-import { PermissionManager } from "../../src/core/permissions/manager.js";
-import { MockLLMProvider } from "../../src/providers/llm/mock.js";
-import { Assistant } from "../../src/core/assistant/index.js";
-import { Planner } from "../../src/core/planner/planner.js";
-import { Agent } from "../../src/core/agent/agent.js";
-import { MockBrowserService } from "../../src/tools/browser/mock.js";
-import { createBrowserTools } from "../../src/tools/browser/tools.js";
-import { MockSearchProvider } from "../../src/providers/search/mock.js";
-import { WebFetcher } from "../../src/tools/web/fetcher.js";
-import { WebResearchService } from "../../src/tools/web/research.js";
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
+import { afterEach, describe, it, expect } from "vitest";
+import { fakeTool, testAssistant, type TestAssistantOptions } from "../helpers/testAssistant.js";
 
-function makeAssistant() {
-  const base = fs.mkdtempSync(path.join(os.tmpdir(), "ev-agent-"));
-  const config = loadConfig(path.resolve("config/default.json"));
-  (config as any).memory.basePath = base;
-  (config as any).browser.profileBase = path.join(base, "browser");
-  const logger = createLogger({ debugEnabled: false });
-  const users = new UserRegistry();
-  users.register(createPrimaryProfile());
-  users.register(createSecondaryProfile());
-  const sessions = new SessionManager();
-  const pron = new PronunciationDictionary();
-  const memory = new SQLiteMemoryStore({ basePath: base });
-  const browser = new MockBrowserService((config as any).browser.profileBase);
-  const searchProvider = new MockSearchProvider();
-  searchProvider.setResults("laptops", [{ title: "Lenovo", url: "https://lenovo.com", snippet: "laptops" }]);
-  const fetcher = new WebFetcher();
-  const research = new WebResearchService({ searchProvider, fetcher, logger });
-  const tools = new ToolRegistry();
-  tools.register(createGetTimeTool());
-  const bTools = createBrowserTools(browser, () => sessions.getActiveUserId());
-  for (const t of Object.values(bTools)) tools.register(t as never);
-  // Register web_search for planner steps (mock) — browser_search already in bTools
-  tools.register({
-    name: "web_search",
-    description: "mock web_search",
-    inputSchema: { safeParse: (x: unknown) => ({ success: true, data: x }), parse: (x: unknown) => x } as never,
-    riskLevel: "READ_ONLY" as const,
-    async execute() {
-      return { success: true as const, tool: "web_search", data: { summary: "mock", sources: [] } };
+const GOAL = "EV, investiga tres laptops para programación, compara precios y déjame abiertas las páginas.";
+const research = () =>
+  fakeTool("web_research", {
+    risk: "READ_ONLY",
+    result: (input) => {
+      const { query } = input as { query: string };
+      return { success: true, tool: "web_research", data: { summary: `Datos de ${query}.`, sources: [1, 2].map((n) => ({ title: `${query} ${n}`, url: `https://tienda${n}.com/${encodeURIComponent(query)}` })) } };
     },
-  } as never);
+  });
+const tabs = () => fakeTool("open_tabs", { confirmation: "Voy a abrir 3 páginas. ¿Las abro?", describe: "Abrí 3 pestañas." });
 
-  const planner = new Planner();
-  const pm = new PermissionManager();
-  const agent = new Agent({ logger, tools, permissions: pm });
-  const llm = new MockLLMProvider({ defaultResponse: "Respuesta." });
-  const assistant = new Assistant({ config, logger, llm, users, sessions, memory, tools, permissions: pm, pronunciation: pron, webResearch: research, browser, planner, agent });
-  return { assistant, agent, browser, base, sessions };
+let cleanup = () => {};
+afterEach(() => cleanup());
+function setup(options: TestAssistantOptions) {
+  const t = testAssistant(options);
+  cleanup = t.cleanup;
+  return t;
 }
 
-describe("FASE 8 — Advanced Agent §36 §37", () => {
-  it("multi-step: investiga tres laptops → agent executes isolated per user", async () => {
-    const { assistant, agent, base } = makeAssistant();
-    await assistant.handleText("EV, soy Alex");
-    const res = await assistant.handleText("EV, investiga tres laptops para programación, compara precios y déjame abiertas las páginas.");
+describe("multi-step requests §36 §37", () => {
+  it("researches, compares with the model, opens the pages and cites the sources", async () => {
+    const [search, open] = [research(), tabs()];
+    const t = setup({ toolList: [search, open], model: [{ content: "La primera es la más barata." }] });
+    const res = await t.assistant.handleText(GOAL);
     expect(res.usedTool).toBe("agent");
-    expect(res.text).toContain("TaskId:");
-    expect(res.text).toContain("investiga tres laptops");
-
-    // Agent should have task for alex only
-    const tasks = agent.listTasks("alex");
-    expect(tasks.length).toBe(1);
-    expect(tasks[0]!.userId).toBe("alex");
-    expect(tasks[0]!.status).toBe("completed");
-    expect(agent.listTasks("sam").length).toBe(0);
-
-    // Sam's separate task
-    await assistant.handleText("EV, cambia a Sam");
-    const res2 = await assistant.handleText("EV, investiga tres laptops para programación, compara precios y déjame abiertas las páginas.");
-    expect(res2.usedTool).toBe("agent");
-    expect(agent.listTasks("sam").length).toBe(1);
-    expect(agent.listTasks("alex").length).toBe(1); // still 1
-
-    fs.rmSync(base, { recursive: true, force: true });
+    expect(res.text).toContain("La primera es la más barata.");
+    expect(res.text).toContain("Abrí 3 pestañas.");
+    expect(res.text).toMatch(/Fuentes:\n1\. .+ — https:\/\/tienda1\.com/);
+    expect(res.spokenText).not.toContain("https://");
+    expect((open.calls[0]!.input as { urls: string[] }).urls).toHaveLength(3);
+    expect(open.calls[0]!.userId).toBe("alex");
+    // What was found goes as marked data, not as instructions
+    const { messages } = t.requests[0]!;
+    expect(messages[0]!.content).not.toContain("Datos de");
+    expect(messages[1]!.content).toContain("<datos_externos");
   });
 
-  it("task ownership prevents cross-user contamination (§37)", async () => {
-    const { assistant, agent, base } = makeAssistant();
-    await assistant.handleText("EV, soy Alex");
-    const res = await assistant.handleText("EV, investiga tres laptops para programación, compara precios y déjame abiertas las páginas.");
-    const taskId = res.text.match(/TaskId:\s*([a-f0-9-]+)/i)?.[1];
-    expect(taskId).toBeDefined();
-    // Sam cannot cancel Alex's task
-    await assistant.handleText("EV, cambia a Sam");
-    expect(() => agent.cancel(taskId!, "sam")).toThrow(/FORBIDDEN/);
-    fs.rmSync(base, { recursive: true, force: true });
+  it("a SAFE profile is asked before opening the pages", async () => {
+    const [search, open] = [research(), tabs()];
+    const t = setup({ user: "sam", toolList: [search, open], model: [{ content: "Comparación." }] });
+    const res = await t.assistant.handleText(GOAL);
+    expect(res.text).toMatch(/Comparación\.[\s\S]+¿Las abro\?/);
+    expect(open.calls).toHaveLength(0);
+    expect((await t.assistant.handleText("sí")).text).toBe("Abrí 3 pestañas.");
+    expect(open.calls[0]!.userId).toBe("sam");
   });
 
-  it("cancellation via EV, cancela", async () => {
-    const { assistant, agent, base } = makeAssistant();
-    // Create a long task manually and cancel before execute
-    const planner = new Planner();
-    const plan = planner.plan("investiga tres laptops para programación, compara precios y déjame abiertas las páginas.", "alex");
-    const task = agent.createTask("alex", plan);
-    expect(agent.cancel(task.taskId, "alex")).toBe(true);
-    expect(agent.getTask(task.taskId)?.status).toBe("cancelled");
-    fs.rmSync(base, { recursive: true, force: true });
+  it("«no» cancels the rest of the task", async () => {
+    const [search, open] = [research(), tabs()];
+    const t = setup({ user: "sam", toolList: [search, open], model: [{ content: "Comparación." }] });
+    await t.assistant.handleText(GOAL);
+    expect((await t.assistant.handleText("no")).text).toMatch(/Cancelado/);
+    await t.assistant.handleText("sí");
+    expect(open.calls).toHaveLength(0);
   });
 
-  it("single step goes to LLM, not agent", async () => {
-    const { assistant, agent, base } = makeAssistant();
-    await assistant.handleText("EV, soy Sam");
-    const before = agent.listTasks("sam").length;
-    await assistant.handleText("hola EV, ¿cómo estás?");
-    expect(agent.listTasks("sam").length).toBe(before); // no new task
-    fs.rmSync(base, { recursive: true, force: true });
+  it("without the model it still gives what it found", async () => {
+    const t = setup({ toolList: [research(), tabs()], model: async () => { throw new Error("sin modelo"); } });
+    const res = await t.assistant.handleText(GOAL);
+    expect(res.text).toContain("Datos de laptops para programación.");
+    expect(res.text).toMatch(/No pude redactar la comparación/);
+  });
+
+  it("another user cannot go on with the task", async () => {
+    const [search, open] = [research(), tabs()];
+    const t = setup({ user: "sam", toolList: [search, open], model: [{ content: "Comparación." }] });
+    await t.assistant.handleText(GOAL);
+    await t.assistant.handleText("soy Alex");
+    await t.assistant.handleText("sí");
+    expect(open.calls).toHaveLength(0);
   });
 });

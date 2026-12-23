@@ -1,13 +1,21 @@
 import type { Logger } from "../../logging/index.js";
-import type { SearchProvider, SearchResult } from "../../providers/search/types.js";
+import { SearchError, type SearchOptions, type SearchProvider, type SearchResult } from "../../providers/search/types.js";
 import { WebFetcher, type WebPage } from "./fetcher.js";
+import { selectPassages, wantsRecent } from "./passages.js";
+import type { ResearchSummarizer } from "./summarize.js";
+import { detectLanguage } from "./text.js";
 
 export interface ResearchOptions {
   maxSources?: number; // default 3
   fetchPages?: boolean; // default true
+  /** Defaults to the language of the question. */
   lang?: string;
   detailLevel?: "concise" | "detailed" | "auto";
   explicitDetailRequest?: boolean; // true if user said "detallado" etc.
+  freshness?: SearchOptions["freshness"];
+  signal?: AbortSignal;
+  /** Writes the answer from the passages, e.g. createLLMSummarizer(llm). Overrides the one of the service. */
+  summarize?: ResearchSummarizer;
 }
 
 export interface ResearchSource {
@@ -15,217 +23,202 @@ export interface ResearchSource {
   url: string;
   snippet: string;
   page?: WebPage;
+  /** "page" when the page was opened and read; "snippet" when only the search excerpt was seen. */
+  readStatus: "page" | "snippet";
+  /** Engine that found it. */
+  engine?: string;
+}
+
+export interface ResearchPassage {
+  /** 1-based number of the source, as in the "Fuentes" list and the [n] citations. */
+  source: number;
+  text: string;
 }
 
 export interface ResearchResult {
   query: string;
+  /** Answer without citation marks, ready to speak. */
   summary: string;
+  /** Same answer with [n] marks when a summarizer wrote it. */
+  citedSummary: string;
+  /** Only the sources the answer uses. */
   sources: ResearchSource[];
+  /** Found but not used in the answer. */
+  otherResults: Array<{ title: string; url: string; snippet: string }>;
+  /** Text behind the answer. Untrusted web content (§53). */
+  passages: ResearchPassage[];
+  method: "summarizer" | "extract" | "none";
+  /** Limitation the user should know, e.g. that only Wikipedia could be searched. */
+  notice?: string;
+  /** @deprecated Always false. The old check compared unrelated numbers; the summarizer reports real disagreements in the text. */
   hasConflictingInfo: boolean;
   fetchedAt: Date;
 }
 
+export const NO_RELIABLE_SOURCE = "No encontré una fuente suficientemente confiable para confirmarlo.";
+const PAGES_BUDGET_MS = 8000;
+const MAX_PARALLEL_PAGES = 4;
+
 /**
- * WebResearchService §23
- * 1. Generate queries, 2. Search, 3. Open pages, 4. Extract, 5. Compare, 6. Summarize, 7. Source links
- * Never fabricates — if no reliable source, says so.
+ * WebResearchService §23: search, open pages in parallel, keep the passages about the question, answer from them.
+ * Throws SearchError when the search could not run; an answer is never invented.
  */
 export class WebResearchService {
   private searchProvider: SearchProvider;
   private fetcher: WebFetcher;
   private logger: Logger;
+  private summarizer?: ResearchSummarizer;
 
-  constructor(opts: { searchProvider: SearchProvider; fetcher?: WebFetcher; logger: Logger }) {
+  constructor(opts: { searchProvider: SearchProvider; fetcher?: WebFetcher; logger: Logger; summarize?: ResearchSummarizer }) {
     this.searchProvider = opts.searchProvider;
     this.fetcher = opts.fetcher ?? new WebFetcher();
     this.logger = opts.logger.child("web-research");
+    this.summarizer = opts.summarize;
   }
 
   /** Determine if query needs fresh web search (§23) */
   static needsWebSearch(input: string): boolean {
-    const lower = input.toLowerCase();
+    const text = input.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
     // Explicit triggers
-    if (/(busca|buscar|investiga|busca en internet|busca información|search|lookup)/i.test(lower)) return true;
+    if (/\b(?:busca(?:r|me)?|investiga(?:r|me)?|search|look ?up)\b/.test(text)) return true;
     // Current events / fresh info triggers
-    if (/(precio|cuánto cuesta|hoy|ayer|actual|último|latest|versión|version|noticias|news|horario|schedule)/i.test(lower)) return true;
+    if (/\b(?:precios?|cuanto (?:cuesta|vale)|hoy|ayer|actual(?:es|mente)?|ultim[oa]s?|latest|version(?:es)?|noticias?|news|horarios?|schedule)\b/.test(text)) return true;
     // Factual questions that likely need web
-    if (/(qué es|quién es|quien es|what is|who is|diferencia entre|how to|cómo hacer)/i.test(lower) && lower.length > 20) return true;
-    return false;
+    return text.length > 20 && /\b(?:que es|quien (?:es|fue|gano)|what is|who (?:is|was|won)|diferencia entre|how to|como hacer)\b/.test(text);
   }
 
   static extractQuery(input: string): string {
-    let q = input
-      .replace(/^(hola\s+)?ev[,\s]*/i, "")
-      .replace(/^(hey\s+)?ev[,\s]*/i, "")
-      .replace(/^(busca|buscar|investiga|search for|search)\s+(información\s+sobre|info\s+sobre|about)?\s*/i, "")
-      .trim();
-    q = q.replace(/^información\s+sobre\s+/i, "").trim();
-    q = q.replace(/^informaci[oó]n\s+sobre\s+/i, "").trim();
-    // Remove trailing filler like "busca informacion" — e.g. "que es React busca informacion" → "que es React"
-    q = q.replace(/\s+(busca|buscar|investiga)\s*(informaci[oó]n)?\s*$/i, "").trim();
-    q = q.replace(/\s+busca\s+informaci[oó]n\s*$/i, "").trim();
-    // Normalize question: "que es React" stays, but ensure not empty
-    if (q.length > 200) q = q.slice(0, 200);
-    return q || input.slice(0, 100);
+    const q = input
+      .slice(0, 1000) // long runs of spaces or dots would take seconds below
+      .replace(/^[\s¿¡]*(?:(?:hola|hey|oye)\s+)?ev\b[,.:\s]*/i, "")
+      .replace(/^[\s¿¡]*(?:busca(?:r|me)?|investiga(?:r|me)?|search(?:\s+for)?)\s+/i, "")
+      .replace(/^(?:en\s+(?:internet|la\s+web)\s+)?(?:(?:informaci[oó]n|info)\s+(?:sobre|de|about)|sobre|about)\s+/i, "")
+      // Trailing filler, e.g. "que es React busca informacion"
+      .replace(/\s+(?:busca|buscar|investiga)(?:\s+informaci[oó]n)?\s*$/i, "")
+      .replace(/^[\s¿¡]+|[\s?!.]+$/g, "")
+      .slice(0, 200);
+    return q || input.trim().slice(0, 100);
   }
 
   async research(rawInput: string, opts: ResearchOptions = {}): Promise<ResearchResult> {
     const query = WebResearchService.extractQuery(rawInput);
     const maxSources = opts.maxSources ?? 3;
+    const lang = opts.lang ?? detectLanguage(rawInput);
+    this.logger.debug("Research start", { engine: this.searchProvider.name, lang });
 
-    this.logger.info("Research start", { query });
-
-    // 2. Search
-    let results: SearchResult[] = [];
+    let results: SearchResult[];
     try {
-      results = await this.searchProvider.search({ query, count: maxSources, lang: opts.lang ?? "es" });
+      results = await this.searchProvider.search({ query, count: Math.max(maxSources, 5), lang, freshness: opts.freshness ?? (wantsRecent(query) ? "year" : undefined), signal: opts.signal });
     } catch (e) {
-      this.logger.warn("Search failed", { error: (e as Error).message });
-      results = [];
+      const error = opts.signal?.aborted ? new SearchError("ABORTED") : e instanceof SearchError ? e : new SearchError("SEARCH_FAILED", e);
+      this.logger.warn("Search failed", { code: error.code });
+      throw error;
     }
+    const candidates = results.slice(0, maxSources);
+    const pages = opts.fetchPages === false ? [] : await this.readPages(candidates.map((r) => r.url), opts.signal);
+    if (opts.signal?.aborted) throw new SearchError("ABORTED");
 
-    if (results.length === 0) {
-      return {
-        query,
-        summary: "No encontré una fuente suficientemente confiable para confirmarlo.",
-        sources: [],
-        hasConflictingInfo: false,
-        fetchedAt: new Date(),
-      };
-    }
+    const passages = selectPassages(query, candidates.map((r, i) => ({ title: r.title, snippet: r.snippet, text: pages[i]?.text })));
+    const base = { query, hasConflictingInfo: false, fetchedAt: new Date(), ...this.notice(results) };
+    const others = (used: Set<number>) => results.filter((_, i) => !used.has(i)).map(({ title, url, snippet }) => ({ title, url, snippet }));
+    const nothing = (): ResearchResult => ({ ...base, summary: NO_RELIABLE_SOURCE, citedSummary: NO_RELIABLE_SOURCE, sources: [], otherResults: others(new Set()), passages: [], method: "none" });
+    if (passages.length === 0) return nothing();
 
-    // 3-4. Fetch pages (best effort, untrusted content §53)
-    const sources: ResearchSource[] = [];
-    for (const r of results.slice(0, maxSources)) {
-      let page: WebPage | undefined;
-      if (opts.fetchPages !== false) {
-        try {
-          page = await this.fetcher.fetch(r.url);
-        } catch (e) {
-          this.logger.debug("Fetch failed, using snippet", { url: r.url, error: (e as Error).message });
-          page = undefined;
-        }
+    // Sources in order of their best passage
+    let order = [...new Set(passages.map((p) => p.sourceIndex))];
+    const detailed = opts.detailLevel === "detailed" || opts.explicitDetailRequest === true;
+    let answer: string | undefined;
+    // A quick search answers from the excerpts; the model is worth its time only after reading pages
+    const summarize = opts.summarize ?? (opts.fetchPages === false ? undefined : this.summarizer);
+    if (summarize) {
+      try {
+        const out = await summarize({
+          question: query, lang, detailed, signal: opts.signal,
+          sources: order.map((i, k) => ({ n: k + 1, title: candidates[i]!.title, url: candidates[i]!.url, passages: passages.filter((p) => p.sourceIndex === i).map((p) => p.text) })),
+        });
+        if (out.answer === null) return nothing();
+        const cited = renumber(out.answer, order.length);
+        answer = cited.text;
+        // A model that cites nothing still answered from everything it was given
+        if (cited.used.length > 0) order = cited.used.map((n) => order[n - 1]!);
+      } catch (e) {
+        if (opts.signal?.aborted) throw new SearchError("ABORTED");
+        this.logger.warn("Summary failed, using extracts", { error: (e as Error).message });
       }
-      sources.push({
-        title: r.title || page?.title || r.url,
-        url: r.url,
-        snippet: r.snippet || page?.excerpt || "",
-        page,
-      });
     }
 
-    // 5. Detect conflicting info — naive: check if snippets contradict on numbers/dates
-    const hasConflictingInfo = this.detectConflicts(sources);
-
-    // 6. Summarize — extractive, no fabrication, respects detailLevel
-    const summary = this.summarize(query, sources, hasConflictingInfo, opts);
-
+    let kept = passages;
+    if (answer === undefined) {
+      kept = fitLength(passages, detailed ? 800 : opts.detailLevel === "concise" ? 350 : 550);
+      order = order.filter((i) => kept.some((p) => p.sourceIndex === i));
+    }
+    const summary = answer ?? order.flatMap((i) => kept.filter((p) => p.sourceIndex === i)).map((p) => (/[.!?…]$/.test(p.text) ? p.text : `${p.text}.`)).join(" ");
     return {
-      query,
-      summary,
-      sources,
-      hasConflictingInfo,
-      fetchedAt: new Date(),
+      ...base,
+      summary: summary.replace(/\s*\[\d+\]/g, "").trim(),
+      citedSummary: summary,
+      sources: order.map((i) => {
+        const r = candidates[i]!;
+        // Read the page but used only the search excerpt: say so
+        const page = kept.some((p) => p.sourceIndex === i && p.from === "page") ? pages[i] : undefined;
+        return { title: r.title || page?.title || r.url, url: page?.url ?? r.url, snippet: r.snippet || page?.excerpt || "", page, readStatus: page ? "page" : "snippet", engine: r.source };
+      }),
+      otherResults: others(new Set(order)),
+      passages: kept.filter((p) => order.includes(p.sourceIndex)).map((p) => ({ source: order.indexOf(p.sourceIndex) + 1, text: p.text })),
+      method: answer === undefined ? "extract" : "summarizer",
     };
   }
 
-  private detectConflicts(sources: ResearchSource[]): boolean {
-    // Naive: if snippets contain different years/numbers for same query, flag
-    const numbers = sources
-      .map((s) => s.snippet.match(/\b\d{4}\b/g) ?? [])
-      .map((arr) => new Set(arr));
-    if (numbers.length < 2) return false;
-    // If first source's numbers none overlap with second's, possible conflict
-    const first = numbers[0]!;
-    const second = numbers[1]!;
-    if (first.size === 0 || second.size === 0) return false;
-    for (const n of first) if (second.has(n)) return false;
-    // No overlap and both have numbers → potential conflict
-    return true;
-  }
-
-  private summarize(query: string, sources: ResearchSource[], hasConflict: boolean, opts: ResearchOptions = {}): string {
-    if (sources.length === 0) return "No encontré una fuente suficientemente confiable para confirmarlo.";
-
-    // Rank sources by relevance to query
-    const queryTerms = query.toLowerCase().split(/\s+/).filter((w) => w.length > 2 && !["que", "qué", "es", "son", "para", "con", "los", "las", "del"].includes(w));
-    const mainTerm = queryTerms[0] ?? query.toLowerCase().slice(0, 8);
-
-    const scored = sources.map((s) => {
-      const text = `${s.title} ${s.snippet} ${s.page?.text ?? ""}`.toLowerCase();
-      let score = 0;
-      for (const term of queryTerms) if (text.includes(term)) score += 10;
-      if (s.title.toLowerCase().includes(mainTerm)) score += 15;
-      if (s.page?.text && s.page.text.toLowerCase().includes(`${mainTerm} es`)) score += 20; // definition
-      // Prefer es.react.dev and wikipedia for React
-      if (s.url.includes("react.dev") || s.url.includes("wikipedia.org")) score += 5;
-      return { source: s, score };
-    });
-    scored.sort((a, b) => b.score - a.score);
-
-    // Build summary from best paragraphs containing query terms
-    const bestSources = scored.slice(0, 3).map((s) => s.source);
-    const snippets = bestSources.map((s) => s.snippet).filter(Boolean).join(" ");
-
-    // Try to extract most relevant paragraphs from best pages
-    let bestParagraphs: string[] = [];
-    for (const s of bestSources) {
-      if (!s.page?.text) continue;
-      // Split page text into sentences/paragraphs
-      const sentences = s.page.text.split(/(?<=[.!?])\s+/);
-      for (const sent of sentences) {
-        const lower = sent.toLowerCase();
-        // Keep sentences that mention main term or look like definition
-        if (lower.includes(mainTerm) && sent.length > 40 && sent.length < 300) {
-          // Filter out nav-like sentences
-          if (/inicio|menú|menu|footer|cookie|suscríbete/i.test(sent)) continue;
-          bestParagraphs.push(sent.trim());
-          if (bestParagraphs.length >= 6) break;
+  /** Reads pages in parallel under one time budget and returns the ones that arrived. */
+  private async readPages(urls: string[], signal?: AbortSignal): Promise<Array<WebPage | undefined>> {
+    const budget = new AbortController();
+    const timer = setTimeout(() => budget.abort(), PAGES_BUDGET_MS);
+    const limit = signal ? AbortSignal.any([signal, budget.signal]) : budget.signal;
+    const pages: Array<WebPage | undefined> = new Array(urls.length).fill(undefined);
+    let next = 0;
+    const worker = async () => {
+      while (next < urls.length && !limit.aborted) {
+        const i = next++;
+        try {
+          pages[i] = await this.fetcher.fetch(urls[i]!, { signal: limit });
+        } catch (e) {
+          this.logger.debug("Page not read, using snippet", { url: urls[i], error: (e as Error).message });
         }
       }
-      if (bestParagraphs.length >= 3) break;
+    };
+    try {
+      await Promise.all(Array.from({ length: Math.min(MAX_PARALLEL_PAGES, urls.length) }, worker));
+    } finally {
+      clearTimeout(timer);
     }
-
-    let base: string;
-    if (bestParagraphs.length > 0) {
-      base = bestParagraphs.join(" ");
-    } else {
-      // Fallback to snippets or first page text
-      const pageText = bestSources.find((s) => s.page?.text)?.page?.text?.slice(0, 800);
-      base = pageText ? pageText.slice(0, 600) : snippets.slice(0, 600);
-      // If still nav-heavy, use snippets
-      if (/^Open main menu/i.test(base) || base.length < 80) base = snippets.slice(0, 600) || base;
-    }
-
-    // Determine length based on detailLevel
-    const isDetailed = opts.detailLevel === "detailed" || opts.explicitDetailRequest === true;
-    const isConcise = opts.detailLevel === "concise";
-
-    let maxLen: number;
-    if (isDetailed) maxLen = 800;
-    else if (isConcise) maxLen = 350;
-    else maxLen = 550; // auto/default
-
-    // Ensure we have a proper intro for "que es X" queries
-    const isDefinitionQuery = /qué\s+es|que\s+es|what\s+is/i.test(query);
-    if (isDefinitionQuery && !base.toLowerCase().includes(`${mainTerm} es`)) {
-      // Try to prepend definition from snippets
-      const defSnippet = scored.find((s) => s.source.snippet.toLowerCase().includes(`${mainTerm} es`))?.source.snippet;
-      if (defSnippet) base = defSnippet.slice(0, 300) + " " + base;
-    }
-
-    let summary = base.slice(0, maxLen);
-    // Don't cut mid-sentence if possible
-    if (summary.length === maxLen) {
-      const lastDot = summary.lastIndexOf(".");
-      if (lastDot > maxLen * 0.6) summary = summary.slice(0, lastDot + 1);
-      else summary += "…";
-    }
-
-    if (hasConflict) {
-      summary += " Nota: encontré información que podría ser contradictoria entre fuentes; verifica las fuentes.";
-    }
-
-    return summary.trim();
+    return pages;
   }
+
+  private notice(results: SearchResult[]): { notice?: string } {
+    const onlyWiki = results.length > 0 && results.every((r) => r.source === "wikipedia");
+    return onlyWiki ? { notice: "Solo pude consultar Wikipedia, así que puede faltar información reciente." } : {};
+  }
+}
+
+/** Drops citations to sources that do not exist and numbers the rest in order of appearance. */
+function renumber(answer: string, count: number): { text: string; used: number[] } {
+  const used: number[] = [];
+  const text = answer.replace(/\s*\[(\d+(?:\s*,\s*\d+)*)\]/g, (_, list: string) => {
+    const marks = list.split(",").map(Number).filter((n) => n >= 1 && n <= count);
+    return marks.map((n) => {
+      if (!used.includes(n)) used.push(n);
+      return ` [${used.indexOf(n) + 1}]`;
+    }).join("");
+  });
+  return { text: text.trim(), used };
+}
+
+/** Best passages that fit in the length, never cut in the middle. The first one always stays. */
+function fitLength<T extends { text: string }>(passages: T[], max: number): T[] {
+  let size = 0;
+  return passages.filter((p, i) => {
+    if (i > 0 && size + p.text.length > max) return false;
+    size += p.text.length + 1;
+    return true;
+  });
 }

@@ -135,19 +135,15 @@ describe("filesystem mutation guards", () => {
   const tools = () => createFilesystemTools(new Allowlist({ allowedRoots: [home] }), { homeDir: home, projectRoot: home, platform: "win32" });
 
   it("delete_file refuses to delete a root or a personal folder", async () => {
-    await expect(tools().delete_file!.execute({ path: p("Downloads") } as never)).rejects.toThrow(/RUTA_PROTEGIDA/);
-    await expect(tools().delete_file!.execute({ path: home } as never)).rejects.toThrow(/RUTA_PROTEGIDA/);
+    expect(await tools().delete_file!.execute({ path: p("Downloads") } as never)).toMatchObject({ success: false, error: { code: "RUTA_PROTEGIDA" } });
+    expect(await tools().delete_file!.execute({ path: home } as never)).toMatchObject({ success: false, error: { code: "RUTA_PROTEGIDA" } });
     expect(fs.existsSync(p("Downloads"))).toBe(true);
   });
 
   it("copy_file and read_file refuse .git internals", async () => {
-    await expect(tools().copy_file!.execute({ from: p("repo", ".git", "config"), to: p("Downloads", "c.txt") } as never)).rejects.toThrow(
-      /PATH_NOT_ALLOWED/,
-    );
-    await expect(tools().read_file!.execute({ path: p("repo", ".git", "config") } as never)).rejects.toThrow(/PATH_NOT_ALLOWED/);
-    await expect(tools().create_file!.execute({ path: p("repo", ".git", "hooks", "pre-commit"), content: "x" } as never)).rejects.toThrow(
-      /PATH_NOT_ALLOWED/,
-    );
+    expect(await tools().copy_file!.execute({ from: p("repo", ".git", "config"), to: p("Downloads", "c.txt") } as never)).toMatchObject({ success: false, error: { code: "PATH_NOT_ALLOWED" } });
+    expect(await tools().read_file!.execute({ path: p("repo", ".git", "config") } as never)).toMatchObject({ success: false, error: { code: "PATH_NOT_ALLOWED" } });
+    expect(await tools().create_file!.execute({ path: p("repo", ".git", "hooks", "pre-commit"), content: "x" } as never)).toMatchObject({ success: false, error: { code: "PATH_NOT_ALLOWED" } });
   });
 
   it("list_directory_guided accepts folder aliases", async () => {

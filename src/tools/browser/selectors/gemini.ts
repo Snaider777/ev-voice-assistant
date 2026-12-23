@@ -64,6 +64,7 @@ export const GeminiSelectors = {
     "img.gb_A",
     "a.gb_A",
   ],
+  userTurns: "user-query",
   messages: [
     "user-query, model-response",
     "div.query-content, div.response-content",

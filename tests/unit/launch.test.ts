@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import path from "node:path";
 import fs from "node:fs";
+import os from "node:os";
 import { launchDetached, findVSCodeExecutable } from "../../src/tools/system/launch.js";
 import { VSCodeLauncher } from "../../src/tools/git/vscodeLauncher.js";
 import { AntigravityController } from "../../src/tools/antigravity/controller.js";
@@ -14,6 +15,13 @@ describe("launching desktop apps without a shell (§28)", () => {
     expect(ok).toBe(true);
     expect(fake.calls[0]!.args).toEqual(["--new-window", "C:\\x & calc.exe"]);
     expect(fake.calls[0]!.options["shell"]).toBe(false);
+  });
+
+  it("only keeps hand-made quotes when asked", async () => {
+    const fake = createFakeSpawn();
+    await launchDetached("explorer.exe", ['"C:\\a, b"'], fake.spawnImpl, { verbatim: true });
+    await launchDetached("explorer.exe", ["C:\\a"], fake.spawnImpl);
+    expect(fake.calls.map((c) => c.options["windowsVerbatimArguments"])).toEqual([true, false]);
   });
 
   it("reports false when the program does not exist", async () => {
@@ -30,10 +38,8 @@ describe("launching desktop apps without a shell (§28)", () => {
   });
 
   it("VS Code and Antigravity launchers use the injected spawn", async () => {
-    // Inside the project (the allowlist blocks AppData, where os.tmpdir() lives)
-    fs.mkdirSync(path.resolve("data"), { recursive: true });
-    const dir = fs.mkdtempSync(path.join(path.resolve("data"), "test-launch-"));
-    const allowlist = new Allowlist([dir]);
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ev-launch-"));
+    const allowlist = new Allowlist({ allowedRoots: [dir] });
     const vs = createFakeSpawn();
     const res = await new VSCodeLauncher("C:\\VSCode\\Code.exe", vs.spawnImpl).open(dir, allowlist);
     expect(res.launched).toBe(true);

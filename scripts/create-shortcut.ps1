@@ -13,9 +13,11 @@ $wsh = New-Object -ComObject WScript.Shell
 $evLnk = $wsh.CreateShortcut((Join-Path $desktop "Iniciar EV.lnk"))
 $evLnk.TargetPath = (Join-Path $root "Iniciar_EV.bat")
 $evLnk.WorkingDirectory = $root
-$icoPath = Join-Path $root "apps\desktop\assets\local\avatar.ico"
-if (-not (Test-Path $icoPath)) { $icoPath = Join-Path $root "apps\desktop\assets\avatar.ico" }
-if (Test-Path $icoPath) { $evLnk.IconLocation = $icoPath }
+$icoPath = @("local\avatar3d.ico", "local\avatar.ico", "avatar.ico") |
+    ForEach-Object { Join-Path $root "apps\desktop\assets\$_" } |
+    Where-Object { Test-Path $_ } | Select-Object -First 1
+if ($icoPath) { $evLnk.IconLocation = "$icoPath,0" }
+$evLnk.Arguments = ""
 $evLnk.Description = "Iniciar EV - Asistente personal"
 $evLnk.Save()
 
@@ -23,6 +25,7 @@ $evLnk.Save()
 $braveExe = "C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe"
 $braveLnk = $wsh.CreateShortcut((Join-Path $desktop "Brave (EV).lnk"))
 $braveLnk.TargetPath = (Join-Path $root "Abrir_Brave_Para_EV.bat")
+$braveLnk.Arguments = ""
 $braveLnk.WorkingDirectory = $root
 if (Test-Path $braveExe) { $braveLnk.IconLocation = "$braveExe,0" }
 $braveLnk.Description = "Brave con tus cuentas, en modo EV"

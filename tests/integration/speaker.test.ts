@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, afterEach } from "vitest";
 import { loadConfig } from "../../src/config/index.js";
 import { createLogger } from "../../src/logging/index.js";
 import { UserRegistry } from "../../src/core/users/registry.js";
@@ -10,7 +10,7 @@ import { ToolRegistry } from "../../src/tools/registry.js";
 import { PermissionManager } from "../../src/core/permissions/manager.js";
 import { MockLLMProvider } from "../../src/providers/llm/mock.js";
 import { Assistant } from "../../src/core/assistant/index.js";
-import { PersistentSpeakerService } from "../../src/voice/speaker/persistent.js";
+import { MockSpeakerIdentificationService } from "../../src/voice/speaker/mock.js";
 import { MockWakeWordDetector } from "../../src/voice/wakeword/detector.js";
 import { MockSTTProvider } from "../../src/providers/stt/mock.js";
 import { MockTTSProvider } from "../../src/providers/tts/mock.js";
@@ -19,101 +19,76 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-function makeAssistantWithSpeaker() {
+const dirs: string[] = [];
+afterEach(() => {
+  for (const d of dirs.splice(0)) fs.rmSync(d, { recursive: true, force: true });
+});
+
+function setup() {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), "ev-speaker-int-"));
-  const speakerBase = path.join(base, "speaker");
+  dirs.push(base);
   const config = loadConfig(path.resolve("config/default.json"));
-  (config as any).memory.basePath = path.join(base, "memory");
-  const logger = createLogger({ debugEnabled: false });
+  config.memory.basePath = path.join(base, "memory");
+  const logger = createLogger({ level: "error" });
   const users = new UserRegistry();
   users.register(createPrimaryProfile());
   users.register(createSecondaryProfile());
-  const sessions = new SessionManager();
-  const pron = new PronunciationDictionary();
-  const memory = new SQLiteMemoryStore({ basePath: (config as any).memory.basePath });
-  const tools = new ToolRegistry();
-  const pm = new PermissionManager();
-  const llm = new MockLLMProvider({ defaultResponse: "Respuesta." });
-  const speaker = new PersistentSpeakerService({ basePath: speakerBase });
-  const assistant = new Assistant({ config, logger, llm, users, sessions, memory, tools, permissions: pm, pronunciation: pron, speakerService: speaker });
-  return { assistant, speaker, base, sessions, logger, config };
+  const pronunciation = new PronunciationDictionary();
+  const assistant = new Assistant({
+    config,
+    logger,
+    llm: new MockLLMProvider({ defaultResponse: "Respuesta." }),
+    users,
+    sessions: new SessionManager(),
+    memory: new SQLiteMemoryStore({ basePath: config.memory.basePath }),
+    tools: new ToolRegistry(),
+    permissions: new PermissionManager(),
+    pronunciation,
+  });
+  const pipelineWith = (speakerService: MockSpeakerIdentificationService) =>
+    new VoicePipeline({
+      logger,
+      assistant,
+      wakeWordDetector: new MockWakeWordDetector(config.wakeWord.phrases, config.wakeWord.sensitivity),
+      sttProvider: new MockSTTProvider(),
+      ttsProvider: new MockTTSProvider(),
+      speakerService,
+      pronunciation,
+    });
+  return { assistant, pipelineWith };
 }
 
-describe("FASE 9 — Speaker Recognition §6", () => {
-  it("EV, registra mi voz → enrolls active user (local)", async () => {
-    const { assistant, speaker, base } = makeAssistantWithSpeaker();
+describe("Speaker recognition §6", () => {
+  // EV runs without a speaker service (see src/bootstrap/engine.ts)
+  it("without an engine, EV never claims to have registered a voice", async () => {
+    const { assistant } = setup();
     await assistant.handleText("EV, soy Alex");
     const res = await assistant.handleText("EV, registra mi voz");
-    expect(res.text).toContain("Registré tu voz, Alex");
-    expect(speaker.isEnrolled("alex")).toBe(true);
-    fs.rmSync(base, { recursive: true, force: true });
+    expect(res.text).not.toMatch(/registr[eé] tu voz|identificarte mejor/i);
+    expect(res.text).toMatch(/no\b/i);
   });
 
-  it("enrollment requires active user, else asks clarification", async () => {
-    const { assistant, base } = makeAssistantWithSpeaker();
-    const res = await assistant.handleText("EV, registra mi voz");
-    expect(res.text).toContain("¿Eres Alex o Sam?");
-    fs.rmSync(base, { recursive: true, force: true });
+  it("asks who is speaking when nobody is active", async () => {
+    const { assistant } = setup();
+    expect((await assistant.handleText("EV, abre GitHub")).text).toContain("¿Eres Alex o Sam?");
   });
 
-  it("EV, ¿quién soy? → identifies active user", async () => {
-    const { assistant, base } = makeAssistantWithSpeaker();
+  it("¿quién soy? answers with the active profile", async () => {
+    const { assistant } = setup();
     await assistant.handleText("EV, soy Sam");
-    const res = await assistant.handleText("EV, ¿quién soy?");
-    expect(res.text).toContain("Sam");
-    fs.rmSync(base, { recursive: true, force: true });
+    expect((await assistant.handleText("EV, ¿quién soy?")).text).toContain("Sam");
   });
 
-  it("VoicePipeline with speaker: high confidence auto-identifies, low asks", async () => {
-    const base = fs.mkdtempSync(path.join(os.tmpdir(), "ev-voice-speaker-"));
-    const config = loadConfig(path.resolve("config/default.json"));
-    (config as any).memory.basePath = path.join(base, "memory");
-    const logger = createLogger({ debugEnabled: false });
-    const users = new UserRegistry();
-    users.register(createPrimaryProfile());
-    users.register(createSecondaryProfile());
-    const sessions = new SessionManager();
-    const pron = new PronunciationDictionary();
-    const memory = new SQLiteMemoryStore({ basePath: (config as any).memory.basePath });
-    const tools = new ToolRegistry();
-    const pm = new PermissionManager();
-    const llm = new MockLLMProvider({ defaultResponse: "Respuesta." });
-    const speaker = new PersistentSpeakerService({ basePath: path.join(base, "speaker") });
+  it("the pipeline uses a confident result and asks when it is not confident", async () => {
+    const sure = setup();
+    const speaker = new MockSpeakerIdentificationService();
     speaker.setHint("voz de alex", "alex", 0.95);
-    speaker.setHint("voz de sam", "sam", 0.9);
-    const assistant = new Assistant({ config, logger, llm, users, sessions, memory, tools, permissions: pm, pronunciation: pron, speakerService: speaker });
-    const wake = new MockWakeWordDetector(config.wakeWord.phrases, config.wakeWord.sensitivity);
-    const stt = new MockSTTProvider();
-    const tts = new MockTTSProvider();
-    const pipeline = new VoicePipeline({ logger, assistant, wakeWordDetector: wake, sttProvider: stt, ttsProvider: tts, speakerService: speaker, pronunciation: pron });
+    await sure.pipelineWith(speaker).handleVoiceText("Hola EV, voz de alex hola");
+    expect(sure.assistant.getActiveUserId()).toBe("alex");
 
-    // No active user, voice contains hint → auto-identifies
-    const res = await pipeline.handleVoiceText("Hola EV, voz de alex hola");
-    expect(assistant.getActiveUserId()).toBe("alex");
-    expect(res).not.toBeNull();
-
-    // Without hint and with enrollments, low confidence → ask
-    const speaker2 = new PersistentSpeakerService({ basePath: path.join(base, "speaker2") });
-    await speaker2.enroll("alex", new Uint8Array([1]));
-    await speaker2.enroll("sam", new Uint8Array([2]));
-    const assistant2 = new Assistant({ config, logger, llm, users, sessions: new SessionManager(), memory, tools, permissions: pm, pronunciation: pron, speakerService: speaker2 });
-    const pipeline2 = new VoicePipeline({ logger, assistant: assistant2, wakeWordDetector: wake, sttProvider: stt, ttsProvider: tts, speakerService: speaker2, pronunciation: pron });
-    const res2 = await pipeline2.handleVoiceText("Hola EV, texto sin pista");
-    expect(assistant2.getActiveUserId()).toBeNull();
-    expect(res2!.spokenText).toContain("¿Eres");
-
-    fs.rmSync(base, { recursive: true, force: true });
-  });
-
-  it("enrollment is local and privacy-preserving (§6)", async () => {
-    const base = fs.mkdtempSync(path.join(os.tmpdir(), "ev-speaker-priv-"));
-    const speaker = new PersistentSpeakerService({ basePath: base });
-    await speaker.enroll("alex", new Uint8Array([1, 2, 3]));
-    // File should be local, not uploaded
-    expect(fs.existsSync(path.join(base, "alex.json"))).toBe(true);
-    // Not treated as infallible
-    const res = await speaker.identifyText("texto desconocido");
-    expect(res.confidence).toBeLessThan(0.5);
-    fs.rmSync(base, { recursive: true, force: true });
+    const unsure = setup();
+    const res = await unsure.pipelineWith(new MockSpeakerIdentificationService()).handleVoiceText("Hola EV, texto sin pista");
+    expect(unsure.assistant.getActiveUserId()).toBeNull();
+    expect(res!.spokenText).toContain("¿Eres");
   });
 });

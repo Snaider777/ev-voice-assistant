@@ -99,7 +99,9 @@ describe("11.1 Gestión Inteligente de Archivos y Búsqueda Difusa", () => {
       const target = path.join(testDir, "borrar.txt");
       await fs.promises.writeFile(target, "adios");
 
-      const tools = createFilesystemTools(allowlist);
+      // Fake Recycle Bin: tests never touch the real one.
+      const recycleBin = { trash: async (p: string) => (await fs.promises.unlink(p), { ok: true as const }) };
+      const tools = createFilesystemTools(allowlist, { recycleBin });
       expect(tools.delete_file.riskLevel).toBe("HIGH");
 
       const res = await tools.delete_file.execute({ path: target });
@@ -109,13 +111,11 @@ describe("11.1 Gestión Inteligente de Archivos y Búsqueda Difusa", () => {
 
     it("bloquea operaciones fuera de allowlist o con path traversal", async () => {
       const tools = createFilesystemTools(allowlist);
-      await expect(
-        tools.delete_file.execute({ path: "../../../etc/passwd" })
-      ).rejects.toThrow();
-
-      await expect(
-        tools.copy_file.execute({ from: "C:\\Windows\\System32\\cmd.exe", to: path.join(testDir, "evil.exe") })
-      ).rejects.toThrow();
+      const denied = { success: false, error: { code: "PATH_NOT_ALLOWED" } };
+      expect(await tools.delete_file.execute({ path: "../../../etc/passwd" })).toMatchObject(denied);
+      expect(
+        await tools.copy_file.execute({ from: "C:\\Windows\\System32\\cmd.exe", to: path.join(testDir, "evil.exe") })
+      ).toMatchObject(denied);
     });
 
     it("ejecuta búsqueda difusa a través de la herramienta search_files_fuzzy", async () => {

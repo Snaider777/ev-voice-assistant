@@ -5,6 +5,7 @@ import type { TextToSpeechProvider } from "../providers/tts/types.js";
 import type { WakeWordDetector } from "./wakeword/types.js";
 import type { SpeakerIdentificationService } from "./speaker/types.js";
 import { isInterruptionCommand } from "./interruption.js";
+import { hasWakeWord, stripWakeWord } from "./transcript.js";
 import type { VoiceState, VoiceStatus, AudioBuffer } from "./types.js";
 import { PronunciationDictionary } from "../core/users/pronunciation.js";
 
@@ -21,6 +22,21 @@ export interface VoicePipelineOptions {
   ttsProvider: TextToSpeechProvider;
   speakerService?: SpeakerIdentificationService;
   pronunciation?: PronunciationDictionary;
+}
+
+export interface VoiceTurnOptions {
+  /** The caller speaks the answer itself. */
+  skipTts?: boolean;
+  signal?: AbortSignal;
+  onDelta?: (text: string) => void;
+}
+
+export interface VoiceTurnResult {
+  spokenText: string;
+  displayText: string;
+  usedTool?: string;
+  /** Who the answer is for. Missing when EV was interrupted. */
+  userId?: string | null;
 }
 
 export class VoicePipeline {
@@ -87,11 +103,12 @@ export class VoicePipeline {
    * Handle raw text input as if it came from wake-word + STT.
    * Useful for testing without real mic: input like "Hola EV, abre GitHub"
    */
-  async handleVoiceText(rawInput: string, options?: { skipTts?: boolean }): Promise<{ spokenText: string; displayText: string } | null> {
-    // Check interruption first — if speaking, interruption wins
-    if (this.speaking && isInterruptionCommand(rawInput)) {
-      await this.interrupt();
-      return { spokenText: "", displayText: "(interrumpido)" };
+  async handleVoiceText(rawInput: string, options: VoiceTurnOptions = {}): Promise<VoiceTurnResult | null> {
+    // Speaking gives way to the user. A stop phrase ends the turn; anything else is still processed.
+    if (this.speaking) {
+      const stopOnly = isInterruptionCommand(rawInput);
+      if (stopOnly || hasWakeWord(rawInput)) await this.interrupt();
+      if (stopOnly) return { spokenText: "", displayText: "(interrumpido)" };
     }
 
     // Wake-word detection §18
@@ -110,14 +127,6 @@ export class VoicePipeline {
     // If no utterance after wake word, just greet with identification
     if (!utterance || utterance.trim().length === 0) {
       this.setState("processing");
-      // Try speaker identification if available, else rely on Assistant's session logic
-      const userHint = await this.tryIdentifySpeaker(rawInput);
-      if (userHint && !this.assistant.getActiveUserId()) {
-        // Auto-switch based on speaker confidence
-        // We delegate to Assistant via a synthetic switch command? Instead, check threshold
-        // For FASE 2, we let Assistant's handleText with "EV, soy X" handle it.
-        // Speaker hint is used only if confidence high and no active user identity will be resolved via Assistant message.
-      }
       // Greet
       const active = this.assistant.getActiveUserId();
       let greetText: string;
@@ -127,16 +136,10 @@ export class VoicePipeline {
         const profile = this.assistant.getActiveProfile();
         greetText = `Dime, ${profile?.displayName ?? active} ¿qué necesitas?`;
       }
-      if (options?.skipTts) {
+      if (options.skipTts) {
         return { spokenText: this.pronunciation.applyToText(greetText), displayText: greetText };
       }
       return await this.speak(greetText);
-    }
-
-    // Check interruption in utterance
-    if (isInterruptionCommand(utterance)) {
-      await this.interrupt();
-      return { spokenText: "", displayText: "(interrumpido)" };
     }
 
     // STT step — if rawInput was text, simulate STT transcribeText
@@ -169,27 +172,25 @@ export class VoicePipeline {
     } else if (!hasExplicitSwitch && speakerResult && speakerResult.confidence < 0.5 && !this.assistant.getActiveUserId()) {
       this.awaitingIdentificationUntil = Date.now() + 60000; // 60s para responder "soy <nombre>" sin wake
       const askId = `No pude identificarte con suficiente confianza. ${this.assistant.whoAreYouQuestion()}`;
-      if (options?.skipTts) {
+      if (options.skipTts) {
         return { spokenText: this.pronunciation.applyToText(askId), displayText: askId };
       }
       return await this.speak(askId);
     }
 
     // Forward to Assistant (handles user switching, memory, tools, LLM)
-    const response = await this.assistant.handleText(transcriptText);
+    const response = await this.assistant.handleText(transcriptText, { signal: options.signal, onDelta: options.onDelta });
 
     // If assistant asks for clarification due to no active user, speak it
     // Always speak assistant's response
-    if (options?.skipTts) {
-      return { spokenText: response.spokenText, displayText: response.text };
+    if (options.skipTts) {
+      return { spokenText: response.spokenText, displayText: response.text, usedTool: response.usedTool, userId: response.userId };
     }
     return await this.speak(response.spokenText);
   }
 
   /** Handle AudioBuffer directly (real mic path). */
   async handleAudio(audio: AudioBuffer): Promise<{ spokenText: string; displayText: string } | null> {
-    // Log de lo escuchado (natural: ves qué transcribe en tiempo real)
-    const shouldLogHeard = process.env.EV_DEBUG_VOICE === "true" || this.assistant.getActiveUserId() === null || true; // siempre log para debug
     // Si estamos esperando identificación, acepta "soy <nombre>" o solo el nombre sin wake por 60s
     const awaiting = this.awaitingIdentificationUntil !== null && Date.now() < this.awaitingIdentificationUntil;
     if (awaiting) {
@@ -197,14 +198,14 @@ export class VoicePipeline {
       try {
         const tr = await this.stt.transcribe(audio);
         text = tr.text?.trim() ?? "";
-        if (text && shouldLogHeard) this.logger.info("Heard (awaiting)", { text: text.slice(0, 80) });
+        if (text) this.logger.info("Heard (awaiting)", { text: text.slice(0, 80) });
       } catch {
         try { text = new TextDecoder().decode(audio).trim(); } catch { text = ""; }
       }
       if (!text) return null;
       const matched = this.assistant.matchUserInText(text);
       if (!matched) {
-        if (shouldLogHeard) this.logger.debug("Awaiting identification, pero no nombra un perfil, ignorado", { text: text.slice(0, 40) });
+        this.logger.debug("Awaiting identification, pero no nombra un perfil, ignorado", { text: text.slice(0, 40) });
         return null;
       }
       this.awaitingIdentificationUntil = null;
@@ -278,11 +279,6 @@ export class VoicePipeline {
     this.speaking = true;
     this.shouldStopSpeaking = false;
     this.setState("speaking");
-    if (this.shouldStopSpeaking) {
-      this.speaking = false;
-      this.setState("idle");
-      return { spokenText: "", displayText: "(interrumpido)" };
-    }
 
     // Muestra en consola ANTES de sintetizar (para que el usuario vea qué dirá EV, manteniendo el texto escrito)
     console.log(`\n[EV habla → ${text.slice(0, 120)}]`);
@@ -310,79 +306,23 @@ export class VoicePipeline {
 
     this.logger.info("TTS synthesized", { text: result.text.slice(0, 80), voice: result.voice, duration: result.duration });
 
-    // Reproduce audio si es EdgeTTS / Piper / GoogleTTS (MP3/WAV real)
-    // Detectamos audio real vs dummy de WindowsTTS (que devuelve "WINDOWS_TTS:texto")
-    const dummyPrefix = new TextDecoder().decode(result.audio?.slice(0, 12) ?? new Uint8Array());
-    const isRealAudio = result.audio &&
-      result.audio.length > 1000 &&
-      !dummyPrefix.startsWith("WINDOWS_TTS:");
-
-    if (isRealAudio) {
-      try {
-        const { promises: fs } = await import("node:fs");
-        const { tmpdir } = await import("node:os");
-        const { join } = await import("node:path");
-        const { exec } = await import("node:child_process");
-        // Detecta formato: WAV (RIFF header) o MP3
-        const isWav = result.audio[0] === 0x52 && result.audio[1] === 0x49;
-        const ext = isWav ? "wav" : "mp3";
-        const tmp = join(tmpdir(), `ev-tts-${Date.now()}.${ext}`);
-        await fs.writeFile(tmp, Buffer.from(result.audio));
-        const dur = Math.ceil((result.duration ?? text.length * 0.065) + 1);
-        if (process.platform === "win32") {
-          // MediaPlayer bloqueante via PowerShell — espera hasta que termina el audio
-          const safePath = tmp.replace(/\\/g, "/");
-          const playCmd = `powershell -NoProfile -NonInteractive -c "Add-Type -AssemblyName presentationCore; $p=New-Object System.Windows.Media.MediaPlayer; $p.Open([uri]::new('${safePath}','Absolute')); $p.Play(); Start-Sleep -Seconds ${dur}; $p.Close()"`;
-          await new Promise<void>((resolve) => exec(playCmd, { timeout: (dur + 5) * 1000 }, () => resolve()));
-        } else {
-          await new Promise<void>((resolve) => exec(`ffplay -nodisp -autoexit "${tmp}" 2>/dev/null`, { timeout: (dur + 5) * 1000 }, () => resolve()));
-        }
-        fs.unlink(tmp).catch(() => {});
-      } catch (e) {
-        this.logger.warn("Audio playback failed", { error: (e as Error).message?.slice(0, 80) });
-      }
-    }
-
     this.speaking = false;
     this.setState("idle");
     return { spokenText: result.text, displayText: text };
   }
 
+  /** The request without the wake word, wherever it was said: "oye EV, abre X" or "abre X, EV". */
   private extractUtterance(fullText: string, phrase?: string): string {
-    if (!phrase && !fullText) return "";
-    const lower = fullText.toLowerCase().trim();
-    let after = fullText;
-
-    if (phrase) {
-      const idx = lower.indexOf(phrase.toLowerCase());
-      if (idx !== -1) {
-        after = fullText.slice(idx + phrase.length);
+    let rest = stripWakeWord(fullText);
+    if (rest === fullText.trim() && phrase) {
+      const idx = fullText.toLowerCase().indexOf(phrase.toLowerCase());
+      if (idx >= 0) {
+        const after = fullText.slice(idx + phrase.length).replace(/^[\s,:-]+/, "").trim();
+        rest = after || fullText.slice(0, idx).replace(/[\s,:-]+$/, "").trim();
       }
     }
-
-    // Si phrase no coincidió exactamente o no recortó el inicio, probar con prefijos de wake word
-    if (after === fullText) {
-      const wakePrefixes = [
-        /^(?:oye|hola|hey|ok|bueno)?\s*(?:ivi|ivy|ibi|ev|eve|y\s+ve|y\s+vi|heidi|heydi|e\s+uve|i\s+v\s+i|ai\s+vi)\b/i,
-        /^(?:heidi|heydi)\b/i,
-      ];
-      for (const wp of wakePrefixes) {
-        if (wp.test(lower)) {
-          after = fullText.replace(wp, "");
-          break;
-        }
-      }
-    }
-
-    // Limpiar puntuación inicial, conectores y espacios
-    after = after.replace(/^[\s,:\-]+/, "").trim();
-
-    // Si lo que queda es solo una palabra vacía o saludo residual ("por favor", "¿me escuchas?"), devolver vacío
-    if (/^(?:por\s+favor|me\s+escuchas|estas\s+ahi|est[aá]s\s+ah[ií])\??$/i.test(after)) {
-      return "";
-    }
-
-    return after;
+    // Only a call for attention: greet instead of asking the model
+    return /^(?:por\s+favor|me\s+escuchas|est[aá]s\s+ah[ií])\??$/i.test(rest) || !/[\p{L}\p{N}]/u.test(rest) ? "" : rest;
   }
 
   private async tryIdentifySpeaker(text: string): Promise<{ userId: string | null; confidence: number } | null> {

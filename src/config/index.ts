@@ -29,12 +29,29 @@ export const MusicConfigSchema = z.object({
     .default({}),
 });
 
+/** Empty means the usual address of the provider. */
+const BaseUrlSchema = z
+  .string()
+  .refine((v) => v.trim() === "" || (/^https?:\/\//i.test(v.trim()) && URL.canParse(v)), "debe ser una dirección completa, como http://127.0.0.1:11434/v1")
+  .nullable()
+  .optional();
+
+/** Backup model, tried in order when the main one is unreachable. */
+export const LLMFallbackSchema = z.object({
+  provider: LLMProviderSchema,
+  model: z.string().min(1),
+  baseUrl: BaseUrlSchema,
+  apiKey: z.string().optional(),
+});
+
 export const AppConfigSchema = z.object({
   llm: z.object({
     provider: LLMProviderSchema,
     model: z.string().min(1),
-    baseUrl: z.string().nullable().optional(),
+    baseUrl: BaseUrlSchema,
     apiKey: z.string().optional(),
+    timeoutMs: z.number().int().positive().optional(),
+    fallbacks: z.array(LLMFallbackSchema).default([]),
   }),
   stt: z.object({ provider: STTProviderSchema }),
   tts: z.object({
@@ -48,11 +65,30 @@ export const AppConfigSchema = z.object({
     phrases: z.array(z.string().min(1)).min(1),
     sensitivity: z.number().min(0).max(1),
   }),
+  voice: z
+    .object({
+      /** Whole phrases such as "siguiente canción" work without the wake word. */
+      mediaWithoutWakeWord: z.boolean().default(true),
+      /** After answering, EV keeps listening this long without the wake word. */
+      followUpMs: z.number().int().min(0).max(120_000).default(15_000),
+      /** A spoken turn that takes longer than this gets a short acknowledgement (§56). */
+      acknowledgeAfterMs: z.number().int().min(1000).max(60_000).default(6000),
+      /** Hard limit for one turn, so a stuck task never blocks the next ones. */
+      turnTimeoutMs: z.number().int().min(10_000).max(1_800_000).default(240_000),
+    })
+    .default({}),
+  weather: z
+    .object({
+      /** City used when the question names no place, e.g. "San José, Costa Rica". */
+      defaultPlace: z.string().default(""),
+    })
+    .default({}),
   browser: z.object({
     profileBase: z.string().min(1),
     allowPersonalBrowser: z.boolean(),
   }),
   permissions: z.object({
+    /** Mode for every profile without its own `permissionsMode`. */
     defaultMode: PermissionModeSchema,
   }),
   search: z
@@ -60,7 +96,7 @@ export const AppConfigSchema = z.object({
       provider: SearchProviderSchema,
       apiKey: z.string().nullable().optional(),
     })
-    .default({ provider: "mock", apiKey: null }),
+    .default({ provider: "fetch", apiKey: null }),
   memory: z.object({
     enabled: z.boolean(),
     basePath: z.string().min(1),
@@ -112,44 +148,69 @@ export function resolveTimeZone(config: Pick<AppConfig, "timeZone">): string {
   return config.timeZone?.trim() || Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
 }
 
-function envOverrides(): Partial<AppConfig> {
-  const pick = (k: string) => process.env[k];
+function parseBoolean(value: string): boolean | undefined {
+  if (/^(?:true|1|yes|si|sí|on)$/i.test(value)) return true;
+  if (/^(?:false|0|no|off)$/i.test(value)) return false;
+  return undefined;
+}
+
+/** "ollama:qwen2.5:7b, gemini:gemini-2.5-flash" → backup models. Only the first colon separates. */
+function parseFallbacks(value: string): Array<{ provider: string; model: string }> {
+  return value
+    .split(",")
+    .map((item) => item.trim())
+    .filter(Boolean)
+    .map((item) => {
+      const [provider = "", ...model] = item.split(":");
+      return { provider: provider.trim(), model: model.join(":").trim() };
+    });
+}
+
+/** Each variable sets only its own key: the rest of the section keeps its value from the config files. */
+const ENV_SETTINGS: Array<{ env: string[]; path: [string, string?]; parse?: (value: string) => unknown }> = [
+  { env: ["EV_LLM_PROVIDER"], path: ["llm", "provider"] },
+  { env: ["EV_LLM_MODEL"], path: ["llm", "model"] },
+  { env: ["EV_LLM_BASE_URL"], path: ["llm", "baseUrl"] },
+  { env: ["EV_LLM_API_KEY"], path: ["llm", "apiKey"] },
+  { env: ["EV_LLM_TIMEOUT_MS"], path: ["llm", "timeoutMs"], parse: Number },
+  { env: ["EV_LLM_FALLBACKS"], path: ["llm", "fallbacks"], parse: parseFallbacks },
+  { env: ["EV_STT_PROVIDER"], path: ["stt", "provider"] },
+  { env: ["EV_TTS_PROVIDER"], path: ["tts", "provider"] },
+  { env: ["EV_TTS_VOICE", "EV_VOICE"], path: ["tts", "voice"] },
+  { env: ["EV_SPEECH_VOLUME"], path: ["tts", "volume"], parse: Number },
+  { env: ["EV_WAKE_WORD_SENSITIVITY"], path: ["wakeWord", "sensitivity"], parse: Number },
+  {
+    env: ["EV_WAKE_WORDS"],
+    path: ["wakeWord", "phrases"],
+    parse: (v) => {
+      const phrases = v.split(",").map((p) => p.trim()).filter(Boolean);
+      return phrases.length > 0 ? phrases : undefined;
+    },
+  },
+  { env: ["EV_BROWSER_PROFILE"], path: ["browser", "profileBase"] },
+  { env: ["EV_ALLOW_PERSONAL_BROWSER"], path: ["browser", "allowPersonalBrowser"], parse: parseBoolean },
+  { env: ["EV_PERMISSIONS_MODE"], path: ["permissions", "defaultMode"], parse: (v) => v.toUpperCase() },
+  { env: ["EV_SEARCH_PROVIDER"], path: ["search", "provider"] },
+  { env: ["EV_SEARCH_API_KEY"], path: ["search", "apiKey"] },
+  { env: ["EV_MEMORY_ENABLED"], path: ["memory", "enabled"], parse: parseBoolean },
+  { env: ["EV_WEATHER_PLACE"], path: ["weather", "defaultPlace"] },
+  { env: ["EV_LANGUAGE"], path: ["language"] },
+  { env: ["EV_DEBUG_LOGGING"], path: ["debugLogging"], parse: parseBoolean },
+  { env: ["EV_AUTO_START"], path: ["autoStart"], parse: parseBoolean },
+];
+
+function envOverrides(env: NodeJS.ProcessEnv = process.env): Record<string, unknown> {
   const overrides: Record<string, unknown> = {};
-
-  if (pick("EV_LLM_PROVIDER")) overrides.llm = { provider: pick("EV_LLM_PROVIDER"), model: pick("EV_LLM_MODEL") ?? "mock-model" };
-  if (pick("EV_LLM_MODEL") && !overrides.llm) overrides.llm = { provider: "mock" as const, model: pick("EV_LLM_MODEL") };
-  if (pick("EV_LLM_BASE_URL")) {
-    const llm = (overrides.llm as Record<string, unknown>) ?? {};
-    llm["baseUrl"] = pick("EV_LLM_BASE_URL");
-    overrides.llm = llm;
+  for (const setting of ENV_SETTINGS) {
+    const raw = setting.env.map((name) => env[name]?.trim()).find((v) => v);
+    if (!raw) continue;
+    const value = setting.parse ? setting.parse(raw) : raw;
+    if (value === undefined) continue;
+    const [section, key] = setting.path;
+    if (key === undefined) overrides[section] = value;
+    else overrides[section] = { ...((overrides[section] as Record<string, unknown> | undefined) ?? {}), [key]: value };
   }
-  if (pick("EV_LLM_API_KEY")) {
-    const llm = (overrides.llm as Record<string, unknown>) ?? { provider: "mock", model: "mock-model" };
-    llm["apiKey"] = pick("EV_LLM_API_KEY");
-    overrides.llm = llm;
-  }
-  if (pick("EV_STT_PROVIDER")) overrides.stt = { provider: pick("EV_STT_PROVIDER") };
-  if (pick("EV_TTS_PROVIDER")) overrides.tts = { provider: pick("EV_TTS_PROVIDER"), voice: "default", speed: 1, pitch: 1, volume: 1 };
-  if (pick("EV_WAKE_WORD_SENSITIVITY")) {
-    overrides.wakeWord = { phrases: ["EV", "Hola EV", "Hey EV"], sensitivity: Number(pick("EV_WAKE_WORD_SENSITIVITY")) };
-  }
-  // Solo se fija profileBase; allowPersonalBrowser se resuelve aparte (antes se forzaba a false según el orden de las variables)
-  if (pick("EV_BROWSER_PROFILE")) overrides.browser = { profileBase: pick("EV_BROWSER_PROFILE") } as never;
-  if (pick("EV_ALLOW_PERSONAL_BROWSER")) {
-    const b = (overrides.browser as Record<string, unknown>) ?? {};
-    b["allowPersonalBrowser"] = pick("EV_ALLOW_PERSONAL_BROWSER") === "true";
-    overrides.browser = b;
-  }
-  if (pick("EV_PERMISSIONS_MODE")) overrides.permissions = { defaultMode: pick("EV_PERMISSIONS_MODE") };
-  if (pick("EV_SEARCH_PROVIDER")) overrides.search = { provider: pick("EV_SEARCH_PROVIDER"), apiKey: pick("EV_SEARCH_API_KEY") ?? null };
-  if (pick("EV_SEARCH_API_KEY") && !(overrides as Record<string, unknown>)["search"]) overrides.search = { provider: "brave", apiKey: pick("EV_SEARCH_API_KEY") };
-  if (pick("EV_MEMORY_ENABLED")) overrides.memory = { enabled: pick("EV_MEMORY_ENABLED") === "true", basePath: "./data/memory" };
-  if (pick("EV_LANGUAGE")) overrides.language = pick("EV_LANGUAGE");
-  if (pick("EV_DEBUG_LOGGING")) overrides.debugLogging = pick("EV_DEBUG_LOGGING") === "true";
-  if (pick("EV_AUTO_START")) overrides.autoStart = pick("EV_AUTO_START") === "true";
-
-  // deep merge-like: only top-level; nested handled above
-  return overrides as Partial<AppConfig>;
+  return overrides;
 }
 
 function deepMerge<T extends Record<string, unknown>>(base: T, patch: Partial<T>): T {
@@ -164,30 +225,39 @@ function deepMerge<T extends Record<string, unknown>>(base: T, patch: Partial<T>
   return out as T;
 }
 
-export function loadConfig(configPath = path.resolve("config/default.json")): AppConfig {
-  let fileConfig: unknown = {};
-  if (fs.existsSync(configPath)) {
-    const raw = fs.readFileSync(configPath, "utf-8");
-    fileConfig = JSON.parse(raw);
+/** Notepad and PowerShell may save the file with a byte order mark, which JSON.parse rejects. */
+function readJson(file: string): Record<string, unknown> {
+  const text = fs.readFileSync(file, "utf-8").replace(/^\uFEFF/, "");
+  try {
+    const data: unknown = JSON.parse(text);
+    if (!data || typeof data !== "object" || Array.isArray(data)) throw new Error("not an object");
+    return data as Record<string, unknown>;
+  } catch (e) {
+    // Only the position: Node's message quotes part of the file, which may hold a key
+    const place = /\(line (\d+) column (\d+)\)/.exec((e as Error).message);
+    const where = place ? ` (línea ${place[1]}, columna ${place[2]})` : "";
+    throw new Error(`CONFIG_INVALID: ${path.join(path.basename(path.dirname(file)), path.basename(file))} no es un JSON válido${where}. Revisa las comas y las comillas.`);
   }
+}
+
+export function loadConfig(configPath = path.resolve("config/default.json")): AppConfig {
+  let fileConfig = fs.existsSync(configPath) ? readJson(configPath) : {};
 
   // Personal data (names, playlists, accounts, private context) lives in config/local.json
   const localPath = localConfigPath(configPath);
-  if (localPath && fs.existsSync(localPath)) {
-    const local = JSON.parse(fs.readFileSync(localPath, "utf-8")) as Record<string, unknown>;
-    fileConfig = deepMerge(fileConfig as Record<string, unknown>, local);
+  if (localPath && fs.existsSync(localPath)) fileConfig = deepMerge(fileConfig, readJson(localPath));
+
+  const merged = deepMerge(fileConfig, envOverrides());
+
+  const result = AppConfigSchema.safeParse(merged);
+  if (!result.success) {
+    // Names the setting, never its value: it could be a key.
+    const problems = result.error.issues
+      .map((i) => `${i.path.join(".") || "config"}: ${i.code === "invalid_enum_value" ? `debe ser ${i.options.join(", ")}` : i.message}`)
+      .join("; ");
+    throw new Error(`CONFIG_INVALID: ${problems}`);
   }
-
-  const overrides = envOverrides();
-  // fileConfig may be partial; merge with overrides then validate
-  const merged = deepMerge(fileConfig as Record<string, unknown>, overrides as Record<string, unknown>) as unknown;
-
-  // Fill apiKey from env if not in file
-  const llmPart = (merged as Record<string, unknown>)["llm"] as Record<string, unknown> | undefined;
-  if (llmPart && !llmPart["apiKey"] && process.env["EV_LLM_API_KEY"]) {
-    llmPart["apiKey"] = process.env["EV_LLM_API_KEY"];
-  }
-
-  const parsed = AppConfigSchema.parse(merged);
-  return { ...parsed, users: parsed.profiles.map((p) => p.id) };
+  const parsed = result.data;
+  const profiles = parsed.profiles.map((p) => ({ ...p, permissionsMode: p.permissionsMode ?? parsed.permissions.defaultMode }));
+  return { ...parsed, profiles, users: profiles.map((p) => p.id) };
 }

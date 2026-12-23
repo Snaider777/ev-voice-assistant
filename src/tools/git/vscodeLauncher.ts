@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { Allowlist } from "../../security/allowlist.js";
+import { ToolError } from "../filesystem/toolError.js";
 import { findVSCodeExecutable, launchDetached, type SpawnFn } from "../system/launch.js";
 
 export class VSCodeLauncher {
@@ -15,37 +16,25 @@ export class VSCodeLauncher {
   }
 
   private resolveExecutable(): string | null {
-    if (this.executable === undefined) this.executable = findVSCodeExecutable();
+    // Not remembered when missing: VS Code may be installed while EV runs.
+    this.executable ??= findVSCodeExecutable();
     return this.executable;
   }
 
   /**
-   * Abre un directorio o archivo en una nueva ventana independiente de Visual Studio Code.
-   * Sin límite de ventanas concurrentes. Se lanza Code.exe directamente, sin shell.
+   * Abre un directorio o archivo existente en una nueva ventana independiente de Visual Studio Code.
+   * Sin límite de ventanas concurrentes. Se lanza Code.exe directamente, sin shell. Nunca crea carpetas.
    */
   async open(targetPath: string, allowlist?: Allowlist): Promise<{ path: string; launched: boolean }> {
     const resolved = path.resolve(targetPath);
-
-    if (allowlist) {
-      allowlist.assertPathAllowed(resolved);
-    }
-
-    if (!fs.existsSync(resolved)) {
-      // Si no existe, crear la carpeta si se trata de un nuevo proyecto
-      await fs.promises.mkdir(resolved, { recursive: true });
-    }
+    allowlist?.assertPathAllowed(resolved);
+    if (!fs.existsSync(resolved)) throw new ToolError("PROYECTO_NO_EXISTE", `No encontré "${path.basename(resolved)}".`);
 
     const exe = this.resolveExecutable();
-    if (!exe) {
-      throw new Error("VSCODE_NOT_FOUND: No encontré Visual Studio Code (Code.exe) en este equipo.");
-    }
+    if (!exe) throw new ToolError("VSCODE_NOT_AVAILABLE", "No encontré Visual Studio Code en este equipo.");
 
     // Proceso desacoplado: no bloquea EV ni limita el número de ventanas concurrentes
     const launched = await launchDetached(exe, ["--new-window", resolved], this.spawnImpl);
-
-    return {
-      path: resolved,
-      launched,
-    };
+    return { path: resolved, launched };
   }
 }

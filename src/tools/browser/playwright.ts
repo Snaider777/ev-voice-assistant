@@ -3,13 +3,26 @@ import { BraveController } from "./controllers/brave.js";
 import { ChatGPTAdapter } from "./adapters/chatgpt.js";
 import { GeminiAdapter, type GeminiAccountConfig } from "./adapters/gemini.js";
 import { SpotifyController } from "./spotify.js";
+import { BrowserError } from "./errors.js";
+import { gotoOrFail, hostMatches, isYouTubeWatch, normalizeWebUrl, waitUntil } from "./navigation.js";
+import { fillFields, isSensitiveField, submitFormOf, type FilledField } from "./forms.js";
+import { textKey } from "./text.js";
+import { WhatsAppWeb } from "../messaging/whatsapp.js";
+import type { Allowlist } from "../../security/allowlist.js";
 import path from "node:path";
 
 export interface PlaywrightBrowserOptions {
   profileBase?: string;
   allowPersonal?: boolean;
   geminiAccounts?: GeminiAccountConfig[];
+  /** Files that may be uploaded to ChatGPT or Gemini. */
+  allowlist?: Allowlist;
+  /** Injected in tests. */
+  brave?: BraveController;
 }
+
+/** Actions on a page fail quickly instead of waiting Playwright's 30 seconds. */
+const ACTION = { timeout: 5000 };
 
 /**
  * Servicio de navegador real (§24) — todo corre en Brave:
@@ -27,15 +40,23 @@ export class PlaywrightBrowserService implements BrowserAutomationService {
   private spotify: SpotifyController;
   /** Última pestaña que EV abrió/usó por usuario: clic, rellenar, leer y cerrar actúan sobre ella. */
   private evPages = new Map<string, any>();
+  /** Form each user filled last, so that sending acts on that one and no other. */
+  private lastForms = new Map<string, { page: any; url: string; field: number }>();
+  private whatsApp: WhatsAppWeb;
 
   constructor(options: PlaywrightBrowserOptions | string = {}, allowPersonalLegacy?: boolean) {
     const opts: PlaywrightBrowserOptions =
       typeof options === "string" ? { profileBase: options, allowPersonal: allowPersonalLegacy } : options;
     this.profileBase = opts.profileBase ?? "./data/browser";
-    this.brave = new BraveController({ profileBase: path.join(this.profileBase, "brave"), allowPersonal: opts.allowPersonal ?? false });
-    this.chatGptAdapter = new ChatGPTAdapter(this.brave);
-    this.geminiAdapter = new GeminiAdapter(this.brave, opts.geminiAccounts);
+    this.brave = opts.brave ?? new BraveController({ profileBase: path.join(this.profileBase, "brave"), allowPersonal: opts.allowPersonal ?? false });
+    this.chatGptAdapter = new ChatGPTAdapter(this.brave, { allowlist: opts.allowlist });
+    this.geminiAdapter = new GeminiAdapter(this.brave, opts.geminiAccounts, { allowlist: opts.allowlist });
     this.spotify = new SpotifyController(this.brave);
+    this.whatsApp = new WhatsAppWeb(this.brave);
+  }
+
+  getWhatsApp(): WhatsAppWeb {
+    return this.whatsApp;
   }
 
   getChatGPTAdapter(): ChatGPTAdapter {
@@ -68,7 +89,7 @@ export class PlaywrightBrowserService implements BrowserAutomationService {
   }
 
   getProfileDir(userId: string): string {
-    return path.resolve(path.join(this.profileBase, "brave", userId));
+    return this.brave.getProfileDir(userId);
   }
 
   /** Nombre histórico de la interfaz: abre/conecta el navegador de EV (Brave). */
@@ -85,26 +106,45 @@ export class PlaywrightBrowserService implements BrowserAutomationService {
     return this.brave.isOpen(userId);
   }
 
-  private async ensureActivePage(userId: string): Promise<any> {
+  private ownPage(userId: string): any | null {
     const own = this.evPages.get(userId);
-    if (own && !own.isClosed?.()) return own;
+    return own && !own.isClosed?.() ? own : null;
+  }
+
+  /** Tab EV works on: its own, or the one the user is looking at. Never opens the browser. */
+  private async currentPage(userId: string): Promise<any> {
+    const own = this.ownPage(userId);
+    if (own) return own;
+    if (!(await this.brave.connectIfRunning(userId)) || !this.brave.isOpen(userId)) {
+      throw new BrowserError("NO_ACTIVE_TAB", "No hay ninguna página abierta en el navegador de EV.");
+    }
     return this.brave.getPage(userId);
   }
 
   async openTab(userId: string, url = "about:blank"): Promise<BrowserPageInfo> {
+    const target = url === "about:blank" ? url : normalizeWebUrl(url);
     await this.brave.launchOrConnect(userId);
-    const ctx = this.brave.getContext(userId);
-    const page = await ctx.newPage();
+    const page = await this.brave.getContext(userId).newPage();
+    try {
+      if (target !== "about:blank") await gotoOrFail(page, target);
+    } catch (e) {
+      await page.close().catch(() => {});
+      throw e;
+    }
     this.evPages.set(userId, page);
-    if (url !== "about:blank") await page.goto(url, { waitUntil: "domcontentloaded" }).catch(() => {});
     await page.bringToFront().catch(() => {});
-    const title = await page.title().catch(() => url);
-    return { url: page.url(), title };
+    const title = await page.title().catch(() => "");
+    return { url: page.url(), title: title || page.url() };
   }
 
-  async closeTab(userId: string, _index?: number): Promise<void> {
-    const page = await this.ensureActivePage(userId);
-    await page.close().catch(() => {});
+  /** Closes the tab EV opened, or the given one. Never guesses with a tab of the user. */
+  async closeTab(userId: string, index?: number): Promise<void> {
+    const page =
+      index === undefined
+        ? this.ownPage(userId)
+        : ((this.brave.getContext(userId)?.pages?.() ?? []) as any[]).filter((p) => !p.isClosed())[index];
+    if (!page) throw new BrowserError("NO_ACTIVE_TAB", "No tengo ninguna pestaña mía abierta para cerrar.");
+    await page.close();
   }
 
   async listTabs(userId: string): Promise<BrowserPageInfo[]> {
@@ -135,63 +175,95 @@ export class PlaywrightBrowserService implements BrowserAutomationService {
   }
 
   async goBack(userId: string): Promise<void> {
-    const page = await this.ensureActivePage(userId);
-    await page.goBack();
+    const page = await this.currentPage(userId);
+    if (!(await page.goBack({ waitUntil: "domcontentloaded" }))) throw new BrowserError("NO_HISTORY", "No hay una página anterior.");
   }
   async goForward(userId: string): Promise<void> {
-    const page = await this.ensureActivePage(userId);
-    await page.goForward();
+    const page = await this.currentPage(userId);
+    if (!(await page.goForward({ waitUntil: "domcontentloaded" }))) throw new BrowserError("NO_HISTORY", "No hay una página siguiente.");
   }
   async reload(userId: string): Promise<void> {
-    const page = await this.ensureActivePage(userId);
-    await page.reload();
+    const page = await this.currentPage(userId);
+    await page.reload({ waitUntil: "domcontentloaded" });
   }
 
   async getPageTitle(userId: string): Promise<string> {
-    const page = await this.ensureActivePage(userId);
+    const page = await this.currentPage(userId);
     return page.title();
   }
 
   async getPageText(userId: string): Promise<string> {
-    const page = await this.ensureActivePage(userId);
-    const html = await page.content();
-    let text = html.replace(/<script[\s\S]*?<\/script>/gi, " ").replace(/<style[\s\S]*?<\/style>/gi, " ");
-    text = text.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
-    return text.slice(0, 8000);
+    const page = await this.currentPage(userId);
+    // What the user sees, without scripts, styles or hidden text
+    const text: string = await page.evaluate("document.body ? document.body.innerText : ''");
+    return text.replace(/[ \t]+/g, " ").replace(/\s*\n\s*/g, "\n").trim().slice(0, 8000);
   }
 
   async getCurrentUrl(userId: string): Promise<string> {
-    const page = await this.ensureActivePage(userId);
+    const page = await this.currentPage(userId);
     return page.url();
   }
 
   async click(userId: string, selector: string): Promise<void> {
-    const page = await this.ensureActivePage(userId);
-    await page.click(selector);
+    const page = await this.currentPage(userId);
+    await page.click(selector, ACTION).catch(() => {
+      throw new BrowserError("ELEMENT_NOT_FOUND", "No encontré ese botón o enlace en la página, o no se puede pulsar.");
+    });
   }
 
   async fill(userId: string, selector: string, value: string): Promise<void> {
-    const page = await this.ensureActivePage(userId);
-    await page.fill(selector, value);
+    const page = await this.currentPage(userId);
+    const field = page.locator(selector).first();
+    const info = await field
+      .evaluate((el: any) => ({ type: el.type || "", autocomplete: el.getAttribute("autocomplete") || "", names: [el.name || "", el.getAttribute("aria-label") || "", el.placeholder || ""] }), undefined, ACTION)
+      .catch(() => {
+        throw new BrowserError("FIELD_NOT_FOUND", "No encontré ese campo en la página.");
+      });
+    if (isSensitiveField({ index: 0, tag: "", visible: true, disabled: false, options: [], ...info })) {
+      throw new BrowserError("SENSITIVE_FIELD", "No escribo contraseñas ni datos de tarjetas.");
+    }
+    await field.fill(value, ACTION);
+    const actual: string = await field.inputValue(ACTION).catch(() => field.innerText(ACTION));
+    if (textKey(actual) !== textKey(value)) throw new BrowserError("FIELD_NOT_FILLED", "El campo no aceptó el texto.");
   }
 
   async selectOption(userId: string, selector: string, value: string): Promise<void> {
-    const page = await this.ensureActivePage(userId);
-    await page.selectOption(selector, value);
+    const page = await this.currentPage(userId);
+    await page.selectOption(selector, value, ACTION);
+  }
+
+  /** Fills fields by their visible name and checks them. Writes nothing if one of them does not exist. */
+  async fillForm(userId: string, fields: Record<string, string>): Promise<FilledField[]> {
+    const page = await this.currentPage(userId);
+    this.lastForms.delete(userId);
+    const { filled, lastIndex } = await fillFields(page, fields);
+    this.lastForms.set(userId, { page, url: page.url(), field: lastIndex });
+    return filled;
+  }
+
+  /** Sends the form filled with fillForm. Resolves only if the page confirms it by changing. */
+  async submitForm(userId: string): Promise<BrowserPageInfo> {
+    const form = this.lastForms.get(userId);
+    if (!form || form.page.isClosed() || form.page.url() !== form.url) {
+      throw new BrowserError("NO_FORM", "No tengo ningún formulario rellenado para enviar.");
+    }
+    await submitFormOf(form.page, form.field, (check) => waitUntil(check, 10_000));
+    this.lastForms.delete(userId);
+    return { url: form.page.url(), title: await form.page.title().catch(() => "") };
   }
 
   async scroll(userId: string, deltaY = 300): Promise<void> {
-    const page = await this.ensureActivePage(userId);
+    const page = await this.currentPage(userId);
     await page.evaluate(`window.scrollBy(0, ${Number(deltaY) || 0})`);
   }
 
   async extractLinks(userId: string): Promise<Array<{ text: string; href: string }>> {
-    const page = await this.ensureActivePage(userId);
+    const page = await this.currentPage(userId);
     return page.evaluate(`Array.from(document.querySelectorAll("a")).slice(0, 20).map(function (a) { return { text: (a.textContent || "").trim().slice(0, 80), href: a.href }; })`);
   }
 
   async takeScreenshot(userId: string): Promise<Uint8Array> {
-    const page = await this.ensureActivePage(userId);
+    const page = await this.currentPage(userId);
     const buf = await page.screenshot();
     return new Uint8Array(buf);
   }
@@ -238,7 +310,7 @@ export class PlaywrightBrowserService implements BrowserAutomationService {
         // 4. document.title
         if (!title || title.toLowerCase() === "youtube") {
           const docT = document.title
-            .replace(/^[\(\[\d\)\]\s▶\s]+/, "")
+            .replace(/^[([\d)\]▶\s]+/, "")
             .replace(/\s*-\s*YouTube$/i, "")
             .trim();
           if (docT && docT.toLowerCase() !== "youtube") {
@@ -253,28 +325,54 @@ export class PlaywrightBrowserService implements BrowserAutomationService {
     }
   }
 
-  /** Pestaña de YouTube existente o una nueva (no navega la pestaña activa del usuario). */
-  private async getYouTubePage(userId: string): Promise<any> {
-    return this.brave.getYouTubePage(userId);
+  /** Tab with a YouTube video, preferring the one that is playing. Never opens anything. */
+  private async findVideoPage(userId: string): Promise<any | null> {
+    if (!(await this.brave.connectIfRunning(userId))) return null;
+    const pages: any[] = (this.brave.getContext(userId)?.pages?.() ?? []).filter((p: any) => !p.isClosed() && isYouTubeWatch(p.url()));
+    for (const page of pages) if (await this.isVideoPlaying(page)) return page;
+    return pages[0] ?? null;
+  }
+
+  private async isVideoPlaying(page: any): Promise<boolean> {
+    return Boolean(
+      await page.evaluate(`(() => { var v = document.querySelector("video"); return !!v && !v.paused && !v.ended; })()`).catch(() => false),
+    );
+  }
+
+  /** Opens a video and returns only once it is really advancing. */
+  private async playVideo(page: any, href: string, fallbackTitle: string): Promise<BrowserPageInfo> {
+    await gotoOrFail(page, href);
+    let last = -1;
+    const playing = await waitUntil(async () => {
+      const time: number = await page.evaluate(`(() => {
+        var v = document.querySelector("video");
+        if (!v) return -1;
+        if (v.paused) { v.play().catch(function () {}); return -1; }
+        return v.currentTime;
+      })()`);
+      const advancing = last >= 0 && time > last;
+      last = time;
+      return advancing;
+    }, 12_000, 500);
+    const title = (await this.extractVideoTitle(page)) || fallbackTitle;
+    if (!playing) throw new BrowserError("PLAYBACK_NOT_CONFIRMED", `Abrí "${title}" en YouTube, pero no pude confirmar que esté sonando.`);
+    return { url: page.url(), title };
   }
 
   /** Estado de YouTube sin abrir nada. null si no hay pestaña de YouTube con video. */
   async getYouTubeState(userId: string): Promise<{ isPlaying: boolean; title: string } | null> {
-    if (!(await this.brave.connectIfRunning(userId))) return null;
-    const page: any = await this.brave.findPage(userId, (p) => p.url().includes("youtube.com/watch"));
+    const page = await this.findVideoPage(userId);
     if (!page) return null;
-    const isPlaying = await page
-      .evaluate(`(() => { var v = document.querySelector("video"); return !!v && !v.paused && !v.ended; })()`)
-      .catch(() => false);
+    const isPlaying = await this.isVideoPlaying(page);
     const title = (await this.extractVideoTitle(page)) || "Video de YouTube";
-    return { isPlaying: Boolean(isPlaying), title };
+    return { isPlaying, title };
   }
 
   /** Siguiente video (botón "siguiente" del reproductor) o anterior (historial). */
   async skipYouTube(userId: string, direction: "next" | "previous"): Promise<BrowserPageInfo | null> {
-    if (!(await this.brave.connectIfRunning(userId))) return null;
-    const page: any = await this.brave.findPage(userId, (p) => p.url().includes("youtube.com/watch"));
+    const page = await this.findVideoPage(userId);
     if (!page) return null;
+    const before: string = page.url();
     if (direction === "next") {
       await page.locator(".ytp-next-button").first().click({ timeout: 4000 }).catch(async () => {
         await page.keyboard?.press("Shift+N").catch(() => {});
@@ -282,14 +380,16 @@ export class PlaywrightBrowserService implements BrowserAutomationService {
     } else {
       await page.goBack({ waitUntil: "domcontentloaded" }).catch(() => {});
     }
-    await new Promise((r) => setTimeout(r, 1500));
+    if (!(await waitUntil(async () => page.url() !== before, 5000))) {
+      throw new BrowserError("SKIP_NOT_CONFIRMED", "YouTube no cambió de video.");
+    }
+    if (!isYouTubeWatch(page.url())) throw new BrowserError("SKIP_NOT_CONFIRMED", "No había otro video antes; volví a la página anterior de YouTube.");
+    await new Promise((r) => setTimeout(r, 1000)); // the title changes a moment after the address
     const title = (await this.extractVideoTitle(page)) || "Video de YouTube";
     return { url: page.url(), title };
   }
 
   async playYouTube(userId: string, query: string): Promise<BrowserPageInfo> {
-    const page = await this.getYouTubePage(userId);
-
     const cleanQuery = query
       .replace(/^(?:por\s+favor\s+)?(?:me\s+)?(?:puedes?|podr[ií]as?)\s*(?:reproduc(?:ir|e|as)|pon(?:er|me|e)?|cambia(?:r)?\s+(?:la\s+|de\s+)?m[uú]sica(?:\s+(?:a|y\s+pon(?:er)?|por))?|quiero\s+(?:escuchar|oir|ver)|busca(?:r)?|escuchar|oir|toca(?:r)?)\s+/i, "")
       .replace(/^(?:la\s+)?(?:canci[oó]n|cancion|tema|video|m[uú]sica|musica)\s+(?:se\s+llama\s+|de\s+)?/i, "")
@@ -300,108 +400,57 @@ export class PlaywrightBrowserService implements BrowserAutomationService {
     const searchQuery = cleanQuery || query || "musica";
     const searchUrl = `https://www.youtube.com/results?search_query=${encodeURIComponent(searchQuery)}`;
 
-    await page.goto(searchUrl, { waitUntil: "domcontentloaded" }).catch(() => {});
+    const page: any = await this.brave.getYouTubePage(userId, searchUrl);
+    if (page.url() !== searchUrl) await gotoOrFail(page, searchUrl);
 
-    const videoSel = "ytd-video-renderer a#video-title, a#video-title";
-    let videoHref: string | null = null;
-    let videoTitle: string = searchQuery;
-
-    try {
-      await page.waitForSelector(videoSel, { timeout: 8000 });
-      const info = await page.evaluate(() => {
-        const renderers = Array.from(document.querySelectorAll("ytd-video-renderer"));
-        for (const r of renderers) {
-          if (r.closest("ytd-ad-slot-renderer")) continue;
-          const a = r.querySelector("a#video-title") as HTMLAnchorElement;
-          if (a && a.href && !a.href.includes("shorts")) {
-            return {
-              title: (a.innerText || a.getAttribute("title") || "").trim(),
-              href: a.href,
-            };
-          }
-        }
-        const fallback = document.querySelector("a#video-title") as HTMLAnchorElement;
-        if (fallback && fallback.href) {
-          return {
-            title: (fallback.innerText || fallback.getAttribute("title") || "").trim(),
-            href: fallback.href,
-          };
-        }
-        return null;
-      });
-      if (info && info.href) {
-        if (info.title) videoTitle = info.title;
-        videoHref = info.href;
-      }
-    } catch {}
-
-    if (videoHref) {
-      await page.goto(videoHref, { waitUntil: "domcontentloaded" }).catch(() => {});
-    }
-
-    try {
-      await page.evaluate(() => {
-        const v = document.querySelector("video") as HTMLVideoElement;
-        if (v) {
-          v.play().catch(() => {});
-        }
-      });
-    } catch {}
-
-    let finalTitle = videoTitle;
-    const extracted = await this.extractVideoTitle(page);
-    if (extracted) {
-      finalTitle = extracted;
-    }
-    return { url: page.url(), title: finalTitle };
+    await page.waitForSelector("a#video-title", { timeout: 8000 }).catch(() => {});
+    const found: { title: string; href: string } | null = await page.evaluate(() => {
+      const links = Array.from(document.querySelectorAll("ytd-video-renderer a#video-title, a#video-title")) as HTMLAnchorElement[];
+      const a = links.find((l) => l.href && l.href.includes("/watch") && !l.closest("ytd-ad-slot-renderer"));
+      return a ? { title: (a.innerText || a.getAttribute("title") || "").trim(), href: a.href } : null;
+    });
+    if (!found) throw new BrowserError("NO_RESULTS", `No encontré ningún video de "${searchQuery}" en YouTube.`);
+    return this.playVideo(page, found.href, found.title || searchQuery);
   }
 
+  /** Plays, pauses or toggles. Returns whether the video is playing afterwards, read from the page. */
   async togglePlayPauseYouTube(userId: string, play?: boolean): Promise<boolean> {
-    try {
-      const page = await this.getYouTubePage(userId);
-      return await page.evaluate((targetPlay?: boolean) => {
-        const v = document.querySelector("video") as HTMLVideoElement;
-        if (v) {
-          if (typeof targetPlay === "boolean") {
-            if (targetPlay) v.play().catch(() => {});
-            else v.pause();
-          } else {
-            if (v.paused) v.play().catch(() => {});
-            else v.pause();
-          }
-          return !v.paused;
-        }
-        const btn = document.querySelector(".ytp-play-button") as HTMLElement;
-        if (btn) {
-          btn.click();
-          return true;
-        }
-        return false;
-      }, play);
-    } catch {
-      return false;
-    }
+    const page = await this.findVideoPage(userId);
+    if (!page) throw new BrowserError("NO_VIDEO", "No hay ningún video de YouTube abierto.");
+    const target = play ?? !(await this.isVideoPlaying(page));
+    await page.evaluate(
+      `(() => { var v = document.querySelector("video"); if (!v) return; if (${target}) v.play().catch(function () {}); else v.pause(); })()`,
+    );
+    const reached = await waitUntil(async () => (await this.isVideoPlaying(page)) === target, 2000);
+    return reached ? target : !target;
   }
 
-  async setYouTubeVolume(userId: string, volume: number): Promise<void> {
-    try {
-      const page = await this.getYouTubePage(userId);
-      await page.evaluate((vol: number) => {
-        const v = document.querySelector("video") as HTMLVideoElement;
-        if (v) {
-          v.volume = Math.max(0, Math.min(1, vol / 100));
-          v.muted = vol === 0;
-        }
-      }, volume);
-    } catch {}
+  /** Volume of the video that is already open. False if there is none: it never opens or shows a tab. */
+  async setYouTubeVolume(userId: string, volume: number): Promise<boolean> {
+    const page = await this.findVideoPage(userId);
+    if (!page) return false;
+    const level = Math.max(0, Math.min(100, volume)) / 100;
+    return Boolean(
+      await page.evaluate(
+        (l: number) => {
+          const v = document.querySelector("video");
+          if (!v) return false;
+          v.volume = l;
+          v.muted = l === 0;
+          return Math.abs(v.volume - l) < 0.01;
+        },
+        level,
+      ),
+    );
   }
 
   async inspectYouTube(userId: string): Promise<YouTubeStatusInfo> {
-    const page = await this.getYouTubePage(userId);
+    const page: any = (await this.findVideoPage(userId)) ?? (await this.brave.getYouTubePage(userId));
     const currentUrl = page.url();
 
     // 1. Si está en una página de video (/watch?v=...)
-    if (currentUrl.includes("/watch")) {
+    if (isYouTubeWatch(currentUrl)) {
+      await page.bringToFront().catch(() => {});
       const isPlaying = await page.evaluate(() => {
         const v = document.querySelector("video") as HTMLVideoElement | null;
         return v ? (!v.paused && !v.ended && v.currentTime > 0) : false;
@@ -417,8 +466,8 @@ export class PlaywrightBrowserService implements BrowserAutomationService {
     }
 
     // 2. Si no está en YouTube, ir a https://www.youtube.com
-    if (!currentUrl.includes("youtube.com")) {
-      await page.goto("https://www.youtube.com", { waitUntil: "domcontentloaded" }).catch(() => {});
+    if (!hostMatches(currentUrl, "youtube.com")) {
+      await gotoOrFail(page, "https://www.youtube.com");
     }
 
     // Esperar brevemente a que rendericen las tarjetas de inicio
@@ -459,33 +508,18 @@ export class PlaywrightBrowserService implements BrowserAutomationService {
   }
 
   async playYouTubeOption(userId: string, option: number | string): Promise<BrowserPageInfo> {
-    const page = await this.getYouTubePage(userId);
     const rawStr = String(option).trim();
-    if (typeof option === "number" || /^\d+$/.test(rawStr)) {
-      const idx = typeof option === "number" ? option - 1 : parseInt(rawStr, 10) - 1;
-      const targetHref = await page.evaluate((targetIdx: number) => {
-        const items = Array.from(document.querySelectorAll("ytd-rich-item-renderer, ytd-video-renderer, ytd-compact-video-renderer"));
-        const valid: string[] = [];
-        for (const it of items) {
-          if (it.closest("ytd-ad-slot-renderer")) continue;
-          const a = it.querySelector("#video-title, #video-title-link") as HTMLAnchorElement | null;
-          if (a && a.href) valid.push(a.href);
-        }
-        return valid[targetIdx] || null;
-      }, idx);
-      if (targetHref) {
-        await page.goto(targetHref, { waitUntil: "domcontentloaded" }).catch(() => {});
-        try {
-          await page.evaluate(() => {
-            const v = document.querySelector("video") as HTMLVideoElement;
-            if (v) v.play().catch(() => {});
-          });
-        } catch {}
-        const finalTitle = (await this.extractVideoTitle(page)) || "Video de YouTube";
-        return { url: page.url(), title: finalTitle };
-      }
-    }
-    // Si no fue índice o falló, buscarlo como canción
-    return this.playYouTube(userId, rawStr);
+    if (!/^\d+$/.test(rawStr)) return this.playYouTube(userId, rawStr);
+    const page: any = await this.brave.getYouTubePage(userId);
+    const target: { title: string; href: string } | null = await page.evaluate((idx: number) => {
+      const links = Array.from(document.querySelectorAll("ytd-rich-item-renderer, ytd-video-renderer, ytd-compact-video-renderer"))
+        .filter((it) => !it.closest("ytd-ad-slot-renderer"))
+        .map((it) => it.querySelector("#video-title, #video-title-link") as HTMLAnchorElement | null)
+        .map((t) => ({ title: ((t && (t.innerText || t.getAttribute("title"))) || "").trim(), href: (t && (t.href || t.closest("a")?.href)) || "" }))
+        .filter((l) => l.href);
+      return links[idx] || null;
+    }, Number(rawStr) - 1);
+    if (!target) throw new BrowserError("NO_RESULTS", `No encontré la opción ${rawStr} en la página de YouTube.`);
+    return this.playVideo(page, target.href, target.title || "Video de YouTube");
   }
 }

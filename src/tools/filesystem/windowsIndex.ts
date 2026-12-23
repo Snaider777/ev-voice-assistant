@@ -151,7 +151,7 @@ export const spawnPowerShellRunner: PowerShellRunner = (script, env, timeoutMs) 
     const chunks: Buffer[] = [];
     let bytes = 0;
     let settled = false;
-    let timer: NodeJS.Timeout | undefined;
+    let timer: NodeJS.Timeout | undefined; // eslint-disable-line prefer-const -- `finish` may run before it is set
 
     const finish = (result: PowerShellRunResult): void => {
       if (settled) return;

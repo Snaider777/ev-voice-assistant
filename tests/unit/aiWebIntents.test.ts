@@ -1,4 +1,7 @@
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach, afterAll } from "vitest";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { Assistant } from "../../src/core/assistant/index.js";
 import { UserRegistry } from "../../src/core/users/registry.js";
 import { createPrimaryProfile, createSecondaryProfile } from "../../src/core/users/defaults.js";
@@ -11,6 +14,9 @@ import { MockLLMProvider } from "../../src/providers/llm/mock.js";
 import { MockBrowserService } from "../../src/tools/browser/mock.js";
 import { createLogger } from "../../src/logging/index.js";
 import { loadConfig } from "../../src/config/index.js";
+
+const memoryDir = fs.mkdtempSync(path.join(os.tmpdir(), "ev-test-"));
+afterAll(() => fs.rmSync(memoryDir, { recursive: true, force: true }));
 
 describe("Assistant — AI Web Integration Intents & Drafting", () => {
   let assistant: Assistant;
@@ -28,7 +34,7 @@ describe("Assistant — AI Web Integration Intents & Drafting", () => {
     sessions.switchUser("alex");
 
     const pronunciation = new PronunciationDictionary();
-    const memory = new MemoryStore({ basePath: "./data/memory" });
+    const memory = new MemoryStore({ basePath: memoryDir });
     const tools = new ToolRegistry();
     const permissions = new PermissionManager();
     const llm = new MockLLMProvider();

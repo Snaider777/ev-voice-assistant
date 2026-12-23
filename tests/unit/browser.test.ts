@@ -69,15 +69,13 @@ describe("BrowserAutomationService — isolated profiles §25", () => {
 
   it("browser tools are LOW/MEDIUM/READ_ONLY and validate", async () => {
     const svc = new MockBrowserService("./data/browser");
-    let active: string | null = "alex";
-    const tools = createBrowserTools(svc, () => active);
+    const tools = createBrowserTools(svc);
     expect(tools["open_browser"]!.riskLevel).toBe("LOW");
     expect(tools["get_page_text"]!.riskLevel).toBe("READ_ONLY");
     expect(tools["click"]!.riskLevel).toBe("MEDIUM");
 
     // Require active user
-    active = null;
-    await expect(tools["open_browser"]!.execute({} as never)).rejects.toThrow(/NO_ACTIVE_USER/);
+    expect(await tools["open_browser"]!.execute({}, { userId: null })).toMatchObject({ success: false, error: { code: "NO_ACTIVE_USER" } });
   });
 
   it("playYouTube, togglePlayPause, setYouTubeVolume and getBrowserName", async () => {
@@ -88,9 +86,12 @@ describe("BrowserAutomationService — isolated profiles §25", () => {
     expect(info.url).toContain("youtube.com/watch");
     expect(info.url).toContain("Ojitos%20Lindos");
 
-    const paused = await svc.togglePlayPauseYouTube("alex", false);
-    expect(paused).toBe(true);
+    // Returns whether it is playing afterwards
+    expect(await svc.togglePlayPauseYouTube("alex", false)).toBe(false);
+    expect(await svc.togglePlayPauseYouTube("alex", true)).toBe(true);
+    await expect(svc.togglePlayPauseYouTube("sam", false)).rejects.toThrow(/NO_VIDEO/);
 
-    await expect(svc.setYouTubeVolume("alex", 75)).resolves.not.toThrow();
+    expect(await svc.setYouTubeVolume("alex", 75)).toBe(true);
+    expect(await svc.setYouTubeVolume("sam", 75)).toBe(false);
   });
 });

@@ -117,7 +117,7 @@
 - [x] Microphone capture (abstracción AudioBuffer + `src/voice/microphone.ts:1` con `node-record-lpcm16` + fallback `mic`) — §18
 - [x] Wake-word detection (`EV`, `Hola EV`, `Hey EV`, configurable) — §18 — `src/voice/wakeword/detector.ts:1` + `src/voice/wakeword/vosk.ts:1` (Vosk local, sin registro, detecta `EV` pronunciado `I-V-I` + `Hola EV`) + `types.ts:1`
 - [x] STT abstraction (`SpeechRecognitionProvider`) — §19 — `src/providers/stt/types.ts:1` + `mock.ts:1` + `src/providers/stt/vosk.ts:1` (Vosk español `data/models/vosk-model-small-es-0.42`, 100% local) + `src/providers/stt/whisper.ts:1` (stub, opcional)
-- [x] TTS abstraction (`TextToSpeechProvider`, voz original) — §20 — `src/providers/tts/types.ts:1` + `mock.ts:1` + `src/providers/tts/piper.ts:1` + `src/providers/tts/edge-tts.ts:1` (edge-tts cloud gratuita, voz femenina `es-ES-ElviraNeural`/`es-ES-AbrilNeural` + `es-MX-DaliaNeural`)
+- [x] (Corregido en FASE 14: `edge-tts` nunca llegó a existir; las voces reales son Piper y las de Windows.) TTS abstraction (`TextToSpeechProvider`, voz original) — §20 — `src/providers/tts/types.ts:1` + `mock.ts:1` + `src/providers/tts/piper.ts:1` + `src/providers/tts/edge-tts.ts:1` (edge-tts cloud gratuita, voz femenina `es-ES-ElviraNeural`/`es-ES-AbrilNeural` + `es-MX-DaliaNeural`)
 - [x] Interrupción (`EV, para` / `silencio` / `cancela`) — §35 — `src/voice/interruption.ts:1` + `VoicePipeline.interrupt():1`
 - [x] Estados listening/processing/speaking/idle — §18 — `src/voice/types.ts:1` + `VoicePipeline.setState/onStatusChange`
 - [x] Identificación de usuario por voz + fallback explícito — §6 — `src/voice/speaker/mock.ts:1` + `src/voice/speaker/persistent.ts:1` + `VoicePipeline:154` (prioridad: explicit switch > speaker high-conf > ask `¿Eres Alex o Sam?` si <0.5)
@@ -200,7 +200,10 @@
 - Tests: +14 nuevos → 155/155 passing (28 files: `planner` 3, `agent` 7, `agent` integration 4)
 - Verificación: `npx tsc --noEmit` OK, `investiga tres laptops`→4 pasos `web_search`+`browser_search` con `TaskId`, `userId` aislado alex≠sam, `FORBIDDEN` cross-user cancel, `cancel` marca `cancelled`, `single step` no crea task, `retries` y `failed` tras intentos, `autonomous` filtra HIGH
 
-## FASE 9 — Speaker Recognition (opcional) ✓ COMPLETADA 2026-09-19 — **Actualizada 2026-09-20 a Vosk**
+## FASE 9 — Speaker Recognition (opcional) — [!] NO IMPLEMENTADA
+
+> **Corrección (FASE 14, 2026-12-22):** lo descrito abajo no reconocía voces. `persistent.ts` guardaba un archivo y respondía "Registré tu voz" sin analizar audio, y `speaker/vosk.ts` no existió. Se retiró. EV identifica a cada persona por lo que dice ("soy Alex") y, si no lo sabe, pregunta. Queda la interfaz `SpeakerIdentificationService` para un motor real de huellas de voz.
+
 
 - [x] SpeakerIdentificationService local, fallback a pregunta — §6, §49 — `src/voice/speaker/types.ts:1` (`SpeakerIdentificationService` + `enroll`/`identify`/`confidence`), `src/voice/speaker/mock.ts:1` (Mock), `src/voice/speaker/persistent.ts:1` (PersistentSpeakerService con `data/speaker/{userId}.json`, `enroll`/`setHint`/`isEnrolled`/`identifyText`, local-only) + `src/voice/speaker/vosk.ts:1` (Vosk embeddings, mismo modelo STT, sin API key)
 - [x] Assistant integración — `src/core/assistant/index.ts:340` (`tryHandleSpeakerCommand` para `registra mi voz`→`enroll`, `¿quién soy?`→identifica, sin `userId`→`¿Eres Alex o Sam?`) + `src/index.ts:12` wire `PersistentSpeakerService` (ahora con Vosk como backend opcional)
@@ -405,3 +408,40 @@
 - [x] Modo texto probado con la configuración local real (cambio de perfil, hora, fecha, memoria aislada)
 - [ ] Verificar la voz real con micrófono después del cambio (no se puede probar desde aquí)
 
+---
+
+## FASE 14 — EV 2 (en curso, rama `feat/ev-2`, 2026-12-22)
+
+**Datos y permisos:** notas, recordatorios y preguntas pendientes pertenecen al usuario activo. Son privados salvo que se pidan "para los dos". Cada acción pasa por el modo de permisos de quien la pide.
+
+### 14.1 Motor
+- [x] Arranque dividido en módulos (`src/bootstrap/`) y turnos de voz separados de la captura (`src/voice/`)
+- [x] Una sola puerta de permisos para reglas y modelo — `src/core/assistant/gate.ts`
+- [x] Recordatorios, notas, clima y estado del equipo
+- [x] Borrar manda a la Papelera de reciclaje
+- [x] Retirado el reconocimiento de voz simulado (ver la corrección en FASE 9)
+
+### 14.2 Ventana
+- [x] Personaje 3D animado: esfera en el repo, personaje personal opcional en `assets/local/`
+- [x] Sistema de diseño y guía de marca — `docs/DESIGN_SYSTEM.md`, `docs/BRAND.md`
+
+### 14.3 Revisión
+- [x] Revisión de permisos, usuarios, voz y ventana: 53 defectos confirmados
+- [x] Corregidos los 53, con una segunda ronda de ataque que encontró y corrigió otros más
+- [x] Vosk en un proceso aparte: con el modelo real, la mayor pausa del motor durante la carga fue de 0,12 s (antes, unos 72 s) — `src/voice/recognizerProcess.ts`
+- [x] El final de frase se mide con el audio y no con el reloj — `src/voice/voiceLoop.ts`
+- [ ] `git status` sigue un archivo `.git` anidado que apunte a otra computadora
+- [ ] En modo AUTONOMOUS, `git_commit` no pregunta aunque haya archivos dudosos (los que son claramente secretos se rechazan siempre)
+- [ ] Si el proceso de voz se cuelga sin cerrarse, EV no lo reinicia
+- [ ] Recuerdos guardados sin SQLite no se cargan después
+
+### 14.4 Verificación
+- [x] Motor y ventana reales con datos temporales: conversación, cambio de perfil, memoria aislada, confirmaciones y Papelera
+- [x] Vosk y Whisper reales con voz sintética
+- [x] `npm test`: 87 archivos, 1.687 pruebas; tipos, lint y compilación limpios
+- [x] Segunda conversación real con las frases que fallaban
+- [x] Actualización del acceso directo del Escritorio
+- [ ] `Iniciar_EV.bat` de principio a fin con la configuración real
+- [ ] Micrófono y voz real de Alex y Sam (requiere a los usuarios)
+- [ ] WhatsApp, ChatGPT, Gemini, YouTube y Spotify en sus sitios reales
+- [ ] Actualizar Electron: la versión 30 está muy atrás

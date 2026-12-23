@@ -1,341 +1,139 @@
 "use strict";
-// EV Desktop — proceso principal de Electron.
-// Ventana flotante (modo compacto / expandido), bandeja del sistema y puente UDP autenticado con el motor.
-//   Motor → escritorio : UDP 127.0.0.1:41234 — paquetes JSON con `token`
-//   Escritorio → motor : UDP 127.0.0.1:41235 — { type: "command", token, text }
-// El motor escribe el token compartido en <repo>/data/runtime/ipc.json y puede rotarlo al reiniciarse.
+// EV desktop — main process: window, tray, global shortcut and the validated channel between the page and the engine.
+// Packets, the UDP link, the ev:// scheme and the remembered window live in src/main/.
 
-const { app, BrowserWindow, Tray, Menu, nativeImage, ipcMain, screen, session } = require("electron");
+const { app, BrowserWindow, Tray, Menu, nativeImage, ipcMain, screen, session, shell, clipboard, globalShortcut, protocol } = require("electron");
 const path = require("path");
 const fs = require("fs");
 const dgram = require("dgram");
-const crypto = require("crypto");
+const { EngineLink, parseSession } = require("./main/engineLink");
+const { ORIGIN, registerScheme, handleScheme, isAppUrl } = require("./main/protocol");
+const { USER_ID_PATTERN, parseAction, remember, safeExternalUrl } = require("./main/packets");
+const { isListening, listeningItem, profileItems } = require("./main/tray");
+const { MIN_EXPANDED, SIZES, anchor, loadState, saveState, fitBounds } = require("./main/windowState");
 
-// ── Configuración ────────────────────────────────────────────────────────────
-const HOST = "127.0.0.1";
-const STATUS_PORT = 41234;
-const COMMAND_PORT = 41235;
-const MAX_PACKET_BYTES = 64 * 1024;
-const MAX_COMMAND_CHARS = 2000;
-const MAX_TOKEN_CHARS = 512;
-const TOKEN_FILE_MAX_BYTES = 4096;
-const TOKEN_REREAD_MIN_INTERVAL_MS = 200;
-const TOKEN_PATTERN = /^[0-9a-f]{16,512}$/i;
-const COMMAND_RATE_WINDOW_MS = 10_000;
-const COMMAND_RATE_MAX = 25;
-const QUIT_AFTER_SHUTDOWN_COMMAND_MS = 400;
-const TEXT_LIMITS = Object.freeze({ spoken: 4000, heard: 4000, response: 20000, title: 300, activity: 300, tool: 64 });
-
-const REPO_ROOT = path.resolve(__dirname, "../../..");
+const APP_ROOT = path.join(__dirname, "..");
+const REPO_ROOT = path.resolve(APP_ROOT, "../..");
+const ASSETS_DIR = path.join(APP_ROOT, "assets");
 const IPC_FILE = path.join(REPO_ROOT, "data", "runtime", "ipc.json");
-const INDEX_FILE = path.join(__dirname, "..", "index.html");
-const ASSETS_DIR = path.join(__dirname, "..", "assets");
-
-const WINDOW_SIZES = Object.freeze({
-  compact: Object.freeze({ width: 380, height: 420 }),
-  expanded: Object.freeze({ width: 420, height: 720 }),
-});
-const ENGINE_STATES = new Set(["idle", "listening", "processing", "executing", "speaking", "paused"]);
-const PLATFORMS = new Set(["spotify", "youtube"]);
-const USER_ID_PATTERN = /^[a-z0-9_-]{1,64}$/i;
+const SHORTCUT = Object.freeze({ accelerator: "Control+Alt+E", label: "Ctrl + Alt + E" });
+const BACKGROUND = Object.freeze({ dark: "#0d111c", light: "#f3f5fa" }); // --color-bg of tokens.css
 const FALLBACK_USERS = Object.freeze([
   Object.freeze({ id: "alex", name: "Alex", spoken: "Álex" }),
   Object.freeze({ id: "sam", name: "Sam", spoken: "Sam" }),
 ]);
 const MAX_PROFILES = 12;
 const MAX_NAME_CHARS = 40;
-const CONFIG_FILE_MAX_BYTES = 256 * 1024;
+const MAX_JSON_BYTES = 256 * 1024;
+const MAX_COPY_CHARS = 20_000;
+const CLOSE_TIMEOUT_MS = 9000;
+const FORBIDDEN = Object.freeze({ ok: false, error: "No pude hacerlo desde esta ventana." });
 
-/** Lee un JSON de configuración pequeño; null si no existe o no es válido. */
-function readJsonConfig(file) {
+// ── Files ────────────────────────────────────────────────────────────────────
+/** Small JSON file, or null when it is missing or not valid. */
+function readJson(file) {
   try {
-    if (fs.statSync(file).size > CONFIG_FILE_MAX_BYTES) return null;
-    return JSON.parse(fs.readFileSync(file, "utf-8"));
+    if (fs.statSync(file).size > MAX_JSON_BYTES) return null;
+    return JSON.parse(fs.readFileSync(file, "utf-8").replace(/^\uFEFF/, ""));
   } catch {
     return null;
   }
 }
 
-/**
- * Perfiles para el selector y la bandeja: config/local.json (ignorado por git) o, si no existe,
- * los perfiles de ejemplo de config/default.json. Solo id y nombres; nada privado sale de aquí.
- */
+/** Profiles for the menus: config/local.json or the examples. Only id and names leave this function. */
 function loadKnownUsers() {
-  const local = readJsonConfig(path.join(REPO_ROOT, "config", "local.json"));
-  const base = readJsonConfig(path.join(REPO_ROOT, "config", "default.json"));
-  const list = Array.isArray(local?.profiles) ? local.profiles : Array.isArray(base?.profiles) ? base.profiles : [];
-  const users = [];
-  for (const p of list.slice(0, MAX_PROFILES)) {
-    if (!p || typeof p.id !== "string" || !USER_ID_PATTERN.test(p.id)) continue;
-    const name = typeof p.displayName === "string" && p.displayName.trim() ? p.displayName.trim().slice(0, MAX_NAME_CHARS) : p.id;
-    const spoken = typeof p.spokenName === "string" && p.spokenName.trim() ? p.spokenName.trim().slice(0, MAX_NAME_CHARS) : name;
-    users.push(Object.freeze({ id: p.id, name, spoken }));
-  }
-  return Object.freeze(users.length > 0 ? users : [...FALLBACK_USERS]);
+  const local = readJson(path.join(REPO_ROOT, "config", "local.json"));
+  const base = readJson(path.join(REPO_ROOT, "config", "default.json"));
+  const list = [local, base].map((c) => c?.profiles).find(Array.isArray) ?? [];
+  const name = (value, fallback) => (typeof value === "string" && value.trim() ? value.trim().slice(0, MAX_NAME_CHARS) : fallback);
+  const users = list
+    .slice(0, MAX_PROFILES)
+    .filter((p) => typeof p?.id === "string" && USER_ID_PATTERN.test(p.id))
+    .map((p) => ({ id: p.id.toLowerCase(), name: name(p.displayName, p.id), spoken: name(p.spokenName, name(p.displayName, p.id)) }));
+  return users.length > 0 ? users : [...FALLBACK_USERS];
 }
 
 const KNOWN_USERS = loadKnownUsers();
+const hasAsset = (file) => fs.existsSync(path.join(ASSETS_DIR, file));
+/** Personal files live in assets/local, which git ignores. */
+const firstAsset = (...files) => files.find(hasAsset) ?? files[files.length - 1];
 
-/** Avatar: assets/local/<archivo> (personal, ignorado por git) si existe; si no, el avatar original del proyecto. */
-function assetPath(file) {
-  const local = path.join(ASSETS_DIR, "local", file);
-  return fs.existsSync(local) ? local : path.join(ASSETS_DIR, file);
-}
-
-function avatarUrlForRenderer() {
-  return fs.existsSync(path.join(ASSETS_DIR, "local", "avatar_clean.png")) ? "assets/local/avatar_clean.png" : "assets/avatar_clean.png";
-}
-
-const MSG = Object.freeze({
-  engineOffline: "EV no está en ejecución",
-  sendFailed: "No se pudo enviar el comando a EV",
-  invalidCommand: "El comando debe tener entre 1 y 2000 caracteres",
-  rateLimited: "Demasiados comandos seguidos. Espera un momento.",
-  forbidden: "Origen no permitido",
-});
-
-// ── Estado del proceso principal ─────────────────────────────────────────────
+// ── State ────────────────────────────────────────────────────────────────────
+const stateFile = () => path.join(app.getPath("userData"), "window.json");
+let saved = null; // Loaded when the app is ready
 let win = null;
 let tray = null;
-let statusServer = null;
 let isQuitting = false;
-let isAlwaysOnTop = true;
-let currentMode = "compact";
-let lastStatus = null; // { state, isListening, activeUserId }
-let lastNowPlaying = null;
-let cachedToken = null;
-let lastTokenReadAt = 0;
-let recentCommandTimes = [];
+let shortcutWorks = false;
+let latest = {}; // See remember()
 
-// ── Token compartido (data/runtime/ipc.json) ─────────────────────────────────
-function readTokenFile() {
-  try {
-    const stat = fs.statSync(IPC_FILE);
-    if (!stat.isFile() || stat.size > TOKEN_FILE_MAX_BYTES) return null;
-    const raw = fs.readFileSync(IPC_FILE, "utf8").replace(/^\uFEFF/, "");
-    const parsed = JSON.parse(raw);
-    const token = parsed && typeof parsed.token === "string" ? parsed.token.trim() : "";
-    return TOKEN_PATTERN.test(token) ? token : null;
-  } catch {
-    return null; // Archivo ausente o ilegible: el motor no está en ejecución.
-  }
-}
-
-function reloadToken() {
-  lastTokenReadAt = Date.now();
-  cachedToken = readTokenFile();
-  return cachedToken;
-}
-
-function tokensEqual(a, b) {
-  const bufA = Buffer.from(a, "utf8");
-  const bufB = Buffer.from(b, "utf8");
-  return bufA.length === bufB.length && crypto.timingSafeEqual(bufA, bufB);
-}
-
-function isAuthenticToken(candidate) {
-  if (typeof candidate !== "string" || candidate.length === 0 || candidate.length > MAX_TOKEN_CHARS) return false;
-  if (cachedToken && tokensEqual(candidate, cachedToken)) return true;
-  // El motor pudo reiniciarse y rotar el token: releer el archivo, con límite de frecuencia
-  // para que una ráfaga de paquetes falsos no provoque lecturas de disco continuas.
-  if (Date.now() - lastTokenReadAt < TOKEN_REREAD_MIN_INTERVAL_MS) return false;
-  const fresh = reloadToken();
-  return fresh !== null && tokensEqual(candidate, fresh);
-}
-
-// ── Saneamiento de paquetes del motor ────────────────────────────────────────
-function cleanString(value, maxLength) {
-  if (typeof value !== "string") return "";
-  return value.length > maxLength ? value.slice(0, maxLength) : value;
-}
-
-function cleanUserId(value) {
-  return typeof value === "string" && USER_ID_PATTERN.test(value) ? value.toLowerCase() : null;
-}
-
-function cleanState(value) {
-  const state = typeof value === "string" ? value.toLowerCase() : "";
-  if (state === "working") return "executing";
-  return ENGINE_STATES.has(state) ? state : "idle";
-}
-
-function statusEvent(state, isListening, activeUserId, spokenText) {
-  return { type: "status", state, isListening, activeUserId, spokenText };
-}
-
-function toRendererEvent(packet) {
-  switch (packet.type) {
-    case "status": {
-      const status = packet.status && typeof packet.status === "object" ? packet.status : {};
-      return statusEvent(
-        cleanState(status.state),
-        status.isListening !== false,
-        cleanUserId(status.activeUserId),
-        cleanString(status.spokenText, TEXT_LIMITS.spoken),
-      );
-    }
-    case "voice": // Legado (despedida al cerrar): se trata como un estado con texto hablado.
-      return statusEvent(
-        cleanState(packet.state),
-        lastStatus ? lastStatus.isListening : true,
-        lastStatus ? lastStatus.activeUserId : null,
-        cleanString(packet.spoken, TEXT_LIMITS.spoken),
-      );
-    case "heard": {
-      const text = cleanString(packet.text, TEXT_LIMITS.heard).trim();
-      return text ? { type: "heard", text, userId: cleanUserId(packet.userId) } : null;
-    }
-    case "response": {
-      const text = cleanString(packet.text, TEXT_LIMITS.response);
-      if (!text.trim()) return null;
-      const usedTool = cleanString(packet.usedTool, TEXT_LIMITS.tool).trim() || null;
-      return { type: "response", text, userId: cleanUserId(packet.userId), usedTool };
-    }
-    case "nowPlaying": {
-      const title = cleanString(packet.title, TEXT_LIMITS.title).trim();
-      if (!PLATFORMS.has(packet.platform) || !title) return null;
-      return {
-        type: "nowPlaying",
-        platform: packet.platform,
-        title,
-        artist: cleanString(packet.artist, TEXT_LIMITS.title).trim() || null,
-        isPlaying: packet.isPlaying === true,
-        shuffle: packet.shuffle === "on" || packet.shuffle === "off" ? packet.shuffle : null,
-      };
-    }
-    case "activity": {
-      const text = cleanString(packet.text, TEXT_LIMITS.activity).trim();
-      return text ? { type: "activity", text } : null;
-    }
-    default:
-      return null;
-  }
-}
-
-function rememberEngineState(event) {
-  if (event.type === "nowPlaying") {
-    lastNowPlaying = event;
-    return;
-  }
-  if (event.type !== "status") return;
-  const previous = lastStatus;
-  lastStatus = { state: event.state, isListening: event.isListening, activeUserId: event.activeUserId };
-  const trayChanged =
-    !previous ||
-    previous.activeUserId !== lastStatus.activeUserId ||
-    isEngineListening(previous) !== isEngineListening(lastStatus);
-  if (trayChanged) updateTrayMenu();
-}
-
-function handleEnginePacket(msg) {
-  if (msg.length === 0 || msg.length > MAX_PACKET_BYTES) return;
-  let packet;
-  try {
-    packet = JSON.parse(msg.toString("utf8"));
-  } catch {
-    return; // JSON inválido: se descarta en silencio (posible ruido en el puerto).
-  }
-  if (!packet || typeof packet !== "object" || Array.isArray(packet)) return;
-  if (!isAuthenticToken(packet.token)) return;
-  const event = toRendererEvent(packet);
-  if (!event) return;
-  rememberEngineState(event);
-  sendToRenderer(event);
-  if (event.type === "status") reassertAlwaysOnTop();
-}
-
-function startStatusServer() {
-  statusServer = dgram.createSocket("udp4");
-  statusServer.on("error", (err) => console.error("[EV desktop] Error UDP (estado):", err.message));
-  statusServer.on("message", handleEnginePacket);
-  statusServer.bind(STATUS_PORT, HOST);
-}
-
-// ── Envío de comandos al motor ───────────────────────────────────────────────
-function normalizeCommandText(value) {
-  if (typeof value !== "string") return null;
-  // eslint-disable-next-line no-control-regex
-  const text = value.replace(/[\u0000-\u001f\u007f]+/g, " ").trim();
-  return text && text.length <= MAX_COMMAND_CHARS ? text : null;
-}
-
-function allowCommandNow(now) {
-  recentCommandTimes = recentCommandTimes.filter((t) => now - t < COMMAND_RATE_WINDOW_MS);
-  if (recentCommandTimes.length >= COMMAND_RATE_MAX) return false;
-  recentCommandTimes = [...recentCommandTimes, now];
-  return true;
-}
-
-function sendUdp(buffer) {
-  return new Promise((resolve) => {
-    const socket = dgram.createSocket("udp4");
-    let settled = false;
-    const finish = (result) => {
-      if (settled) return;
-      settled = true;
-      try {
-        socket.close();
-      } catch {
-        /* el socket ya estaba cerrado */
-      }
-      resolve(result);
-    };
-    socket.on("error", (err) => {
-      console.error("[EV desktop] Error UDP (comando):", err.message);
-      finish({ ok: false, error: MSG.sendFailed });
-    });
-    socket.send(buffer, COMMAND_PORT, HOST, (err) => {
-      if (err) console.error("[EV desktop] No se pudo enviar el comando:", err.message);
-      finish(err ? { ok: false, error: MSG.sendFailed } : { ok: true });
-    });
-  });
-}
-
-async function dispatchCommand(text) {
-  if (!allowCommandNow(Date.now())) return { ok: false, error: MSG.rateLimited };
-  // Releer siempre antes de enviar: cubre "sin token en caché" y tokens rotados por un reinicio del motor.
-  const token = reloadToken();
-  if (!token) return { ok: false, error: MSG.engineOffline };
-  const payload = Buffer.from(JSON.stringify({ type: "command", token, text }), "utf8");
-  return sendUdp(payload);
-}
-
-// ── Ventana ──────────────────────────────────────────────────────────────────
-function sendToRenderer(event) {
+const send = (event) => {
   if (win && !win.isDestroyed()) win.webContents.send("ev:event", event);
+};
+
+const link = new EngineLink({
+  dgram,
+  readSession: () => parseSession(readJson(IPC_FILE)),
+  onConnection: (state, reason) => {
+    if (state !== "online") latest = {};
+    updateTrayMenu();
+    send({ type: "connection", state, reason });
+  },
+  onEvent: (event) => {
+    const before = trayKey();
+    latest = remember(latest, event);
+    if (trayKey() !== before) updateTrayMenu();
+    send(event);
+    if (event.type === "status") keepOnTop();
+  },
+});
+
+function replay() {
+  send({ type: "mode", mode: saved.mode });
+  send({ type: "connection", state: link.connection, reason: link.reason });
+  if (latest.engine) send(latest.engine);
+  if (latest.status) send({ ...latest.status, spokenText: "" });
+  if (latest.nowPlaying) send(latest.nowPlaying);
+  if (latest.confirmation?.pending && latest.confirmation.pending.expiresAt > Date.now()) send(latest.confirmation);
 }
 
-function replayStateToRenderer() {
-  sendToRenderer({ type: "mode", mode: currentMode });
-  if (lastStatus) {
-    sendToRenderer(statusEvent(lastStatus.state, lastStatus.isListening, lastStatus.activeUserId, ""));
-  }
-  if (lastNowPlaying) sendToRenderer(lastNowPlaying);
+// ── Window ───────────────────────────────────────────────────────────────────
+function keepOnTop() {
+  if (saved.pinned && win && !win.isDestroyed()) win.setAlwaysOnTop(true, "screen-saver");
 }
 
-function reassertAlwaysOnTop() {
-  if (isAlwaysOnTop && win && !win.isDestroyed()) win.setAlwaysOnTop(true, "screen-saver");
+function rememberBounds() {
+  if (!win || win.isDestroyed() || win.isMinimized()) return;
+  const { x, y, width, height } = win.getBounds();
+  saved = { ...saved, x, y, ...(saved.mode === "expanded" ? { expanded: { width, height } } : {}) };
 }
 
-function clamp(value, min, max) {
-  return Math.max(min, Math.min(value, max));
+function persist() {
+  rememberBounds();
+  saveState(stateFile(), saved);
 }
 
-function applyWindowMode(mode) {
-  currentMode = mode;
+/** The compact size is fixed; the expanded one can be resized and is remembered. */
+function applyResizeRules() {
+  const resizable = saved.mode === "expanded";
+  win.setResizable(resizable);
+  win.setMinimumSize(...(resizable ? [MIN_EXPANDED.width, MIN_EXPANDED.height] : [SIZES.compact.width, SIZES.compact.height]));
+}
+
+function applyMode(mode) {
+  rememberBounds();
+  saved = { ...saved, mode };
   if (win && !win.isDestroyed()) {
-    const { width, height } = WINDOW_SIZES[mode];
     const bounds = win.getBounds();
+    win.setResizable(true); // Windows ignores setBounds limits on a fixed window
+    win.setMinimumSize(1, 1);
     const area = screen.getDisplayMatching(bounds).workArea;
-    win.setBounds({
-      x: clamp(bounds.x, area.x, area.x + area.width - width),
-      y: clamp(bounds.y, area.y, area.y + area.height - height),
-      width,
-      height,
-    });
+    win.setBounds(fitBounds(saved, anchor(bounds, saved, area), area));
+    applyResizeRules();
   }
+  persist();
   updateTrayMenu();
-  sendToRenderer({ type: "mode", mode });
+  send({ type: "mode", mode });
   return mode;
 }
 
@@ -344,24 +142,34 @@ function showWindow() {
   if (win.isMinimized()) win.restore();
   win.show();
   win.focus();
-  reassertAlwaysOnTop();
+  keepOnTop();
+}
+
+function toggleFromShortcut() {
+  if (win && !win.isDestroyed() && win.isVisible() && win.isFocused()) return win.hide();
+  showWindow();
+  send({ type: "focusInput" });
+}
+
+function openPanel(panel) {
+  if (saved.mode !== "expanded") applyMode("expanded");
+  showWindow();
+  send({ type: "openPanel", panel });
 }
 
 function createWindow() {
-  const { width, height } = WINDOW_SIZES[currentMode];
+  const area = (saved.x === null ? screen.getPrimaryDisplay() : screen.getDisplayNearestPoint({ x: saved.x, y: saved.y ?? 0 })).workArea;
+  const size = saved.mode === "expanded" ? saved.expanded : SIZES.compact;
+  const start = saved.x === null ? { x: area.x + area.width - size.width - 24, y: area.y + area.height - size.height - 24 } : { x: saved.x, y: saved.y ?? area.y };
   win = new BrowserWindow({
-    width,
-    height,
+    ...fitBounds(saved, start, area),
     title: "EV",
-    icon: assetPath("avatar.ico"),
-    resizable: false,
+    icon: path.join(ASSETS_DIR, firstAsset("local/avatar3d.ico", "local/avatar.ico", "avatar.ico")),
     maximizable: false,
     fullscreenable: false,
     frame: false,
-    transparent: true,
-    hasShadow: true,
-    alwaysOnTop: isAlwaysOnTop,
-    backgroundColor: "#00000000",
+    backgroundColor: BACKGROUND[saved.theme],
+    alwaysOnTop: saved.pinned,
     show: false,
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
@@ -372,15 +180,14 @@ function createWindow() {
       spellcheck: false,
     },
   });
-
-  win.loadFile(INDEX_FILE);
-  win.webContents.on("did-finish-load", replayStateToRenderer);
+  applyResizeRules();
+  win.loadURL(`${ORIGIN}/index.html`);
   win.once("ready-to-show", () => {
     win.show();
-    reassertAlwaysOnTop();
+    keepOnTop();
   });
-
   win.on("close", (e) => {
+    persist();
     if (!isQuitting) {
       e.preventDefault();
       win.hide();
@@ -389,78 +196,113 @@ function createWindow() {
   win.on("closed", () => {
     win = null;
   });
-
-  // Re-afirmar always-on-top cuando la ventana pierde el foco (Windows puede bajarla).
+  // Windows may lower the window when it loses the focus
   win.on("blur", () => {
-    if (isAlwaysOnTop && win && !win.isDestroyed()) {
-      win.setAlwaysOnTop(true, "screen-saver");
-      win.moveTop();
+    keepOnTop();
+    if (saved.pinned && win && !win.isDestroyed()) win.moveTop();
+  });
+}
+
+// ── Global shortcut ──────────────────────────────────────────────────────────
+function applyShortcut(enabled) {
+  globalShortcut.unregister(SHORTCUT.accelerator);
+  shortcutWorks = enabled && globalShortcut.register(SHORTCUT.accelerator, toggleFromShortcut);
+  return shortcutInfo();
+}
+
+const shortcutInfo = () => ({ label: SHORTCUT.label, enabled: saved.shortcut, works: shortcutWorks });
+
+// ── IPC (page → main) ────────────────────────────────────────────────────────
+function isTrusted(event) {
+  return Boolean(win) && !win.isDestroyed() && event.sender === win.webContents && isAppUrl(event.senderFrame?.url);
+}
+
+/** Registers a request that only our own page can make. */
+function handle(channel, fn, denied = FORBIDDEN) {
+  ipcMain.handle(channel, (event, arg) => (isTrusted(event) ? fn(arg) : denied));
+}
+
+function registerIpc() {
+  handle("ev:getAppInfo", () => ({
+    users: KNOWN_USERS,
+    avatar: `assets/${firstAsset("local/avatar_clean.png", "orb.png")}`,
+    // import() resolves it from src/avatar/stage.js
+    avatarModule: hasAsset("local/avatar3d.js") ? "../../assets/local/avatar3d.js" : null,
+    mode: saved.mode,
+    pinned: saved.pinned,
+    theme: saved.theme,
+    shortcut: shortcutInfo(),
+  }), null);
+
+  handle("ev:send", async (value) => {
+    const action = parseAction(value);
+    if (!action) return { ok: false, error: "No entendí esa orden. Escribe entre 1 y 2000 caracteres." };
+    if (action.type !== "shutdown") return link.send(action);
+    void shutdownEverything();
+    return { ok: true };
+  });
+
+  handle("ev:setMode", (mode) => (mode === "compact" || mode === "expanded" ? applyMode(mode) : saved.mode), "compact");
+
+  handle("ev:setPinned", (pinned) => {
+    saved = { ...saved, pinned: pinned === true };
+    win.setAlwaysOnTop(saved.pinned, "screen-saver");
+    persist();
+    return saved.pinned;
+  }, false);
+
+  handle("ev:setTheme", (theme) => {
+    if (!BACKGROUND[theme]) return false;
+    saved = { ...saved, theme };
+    win.setBackgroundColor(BACKGROUND[theme]);
+    persist();
+    return true;
+  }, false);
+
+  handle("ev:setShortcut", (enabled) => {
+    saved = { ...saved, shortcut: enabled === true };
+    persist();
+    return applyShortcut(saved.shortcut);
+  }, null);
+
+  handle("ev:openExternal", async (value) => {
+    const url = safeExternalUrl(value);
+    if (!url) return { ok: false, error: "No abrí ese enlace porque no es una dirección web segura." };
+    try {
+      await shell.openExternal(url);
+      return { ok: true };
+    } catch {
+      return { ok: false, error: "No pude abrir el enlace en tu navegador." };
     }
   });
-}
 
-// ── IPC (renderer → main) ────────────────────────────────────────────────────
-function isTrustedSender(event) {
-  if (!win || win.isDestroyed() || event.sender !== win.webContents) return false;
-  const frameUrl = event.senderFrame ? event.senderFrame.url : "";
-  return typeof frameUrl === "string" && frameUrl.startsWith("file:");
-}
-
-function registerIpcHandlers() {
-  ipcMain.handle("ev:sendText", async (event, text) => {
-    if (!isTrustedSender(event)) return { ok: false, error: MSG.forbidden };
-    const clean = normalizeCommandText(text);
-    if (!clean) return { ok: false, error: MSG.invalidCommand };
-    return dispatchCommand(clean);
+  handle("ev:copy", (text) => {
+    if (typeof text !== "string" || !text || text.length > MAX_COPY_CHARS) return { ok: false, error: "No pude copiar ese texto." };
+    clipboard.writeText(text);
+    return { ok: true };
   });
 
-  ipcMain.handle("ev:setMode", (event, mode) => {
-    if (!isTrustedSender(event)) return currentMode;
-    if (mode !== "compact" && mode !== "expanded") return currentMode;
-    return applyWindowMode(mode);
-  });
-
-  ipcMain.handle("ev:toggleAlwaysOnTop", (event) => {
-    if (!isTrustedSender(event)) return isAlwaysOnTop;
-    isAlwaysOnTop = !isAlwaysOnTop;
-    win.setAlwaysOnTop(isAlwaysOnTop, "screen-saver");
-    if (isAlwaysOnTop) win.moveTop();
-    return isAlwaysOnTop;
-  });
-
-  ipcMain.handle("ev:getAppInfo", (event) =>
-    isTrustedSender(event)
-      ? { users: KNOWN_USERS.map((u) => ({ id: u.id, name: u.name, spoken: u.spoken })), avatar: avatarUrlForRenderer() }
-      : null,
-  );
-  ipcMain.handle("ev:getAlwaysOnTop", (event) => (isTrustedSender(event) ? isAlwaysOnTop : false));
-
-  ipcMain.on("ev:minimize", (event) => {
-    if (isTrustedSender(event)) win.minimize();
-  });
-
-  ipcMain.on("ev:hide", (event) => {
-    if (isTrustedSender(event)) win.hide();
-  });
-}
-
-// ── Bandeja del sistema ──────────────────────────────────────────────────────
-function isEngineListening(status) {
-  return Boolean(status) && status.isListening !== false && status.state !== "paused";
-}
-
-function userDisplayName(userId) {
-  const known = KNOWN_USERS.find((u) => u.id === userId);
-  if (known) return known.name;
-  return userId ? userId.charAt(0).toUpperCase() + userId.slice(1) : "Sin perfil";
-}
-
-async function sendFromTray(text) {
-  const result = await dispatchCommand(text);
-  if (!result.ok) {
-    sendToRenderer({ type: "activity", text: result.error, level: "error" });
-    if (tray) tray.displayBalloon?.({ title: "EV", content: result.error });
+  for (const [channel, run] of [
+    ["ev:ready", replay],
+    ["ev:minimize", () => win.minimize()],
+    ["ev:hide", () => win.hide()],
+  ]) {
+    ipcMain.on(channel, (event) => {
+      if (isTrusted(event)) run();
+    });
   }
+}
+
+// ── Tray ─────────────────────────────────────────────────────────────────────
+/** What the menu shows about the engine: it is rebuilt only when this changes. */
+function trayKey() {
+  const voice = latest.engine?.engine.voice;
+  return JSON.stringify([latest.status?.activeUserId, isListening(latest.status), voice?.ready, voice?.loading]);
+}
+
+async function sendFromTray(action) {
+  const result = await link.send(action);
+  if (!result.ok) tray?.displayBalloon({ title: "EV", content: result.error });
 }
 
 function quitApp() {
@@ -468,107 +310,88 @@ function quitApp() {
   app.quit();
 }
 
+/** Closes the engine first, and says so if it does not close: the window must not vanish leaving EV running. */
 async function shutdownEverything() {
-  // Pide al motor que se cierre ("hasta luego, EV") y luego cierra la interfaz.
-  await dispatchCommand("hasta luego, EV");
-  setTimeout(quitApp, QUIT_AFTER_SHUTDOWN_COMMAND_MS);
+  if (!link.isEngineOpen()) return quitApp();
+  const result = await link.shutdown();
+  const deadline = Date.now() + CLOSE_TIMEOUT_MS;
+  while (result.ok && link.isEngineOpen() && Date.now() < deadline) await new Promise((r) => setTimeout(r, 250));
+  if (!link.isEngineOpen()) return quitApp();
+  showWindow();
+  const why = link.connection === "online" ? "EV sigue abierto: no confirmó el cierre. Ciérralo desde su ventana de texto." : "EV no responde y puede seguir abierto. Si solo quieres quitar esta ventana, usa el icono junto al reloj.";
+  send({ type: "notice", level: "error", text: result.ok ? why : result.error });
 }
 
-function buildTrayTemplate() {
-  // Sin estado conocido asumimos que escucha (comportamiento por defecto del motor).
-  const listening = lastStatus ? isEngineListening(lastStatus) : true;
-  const activeUserId = lastStatus ? lastStatus.activeUserId : null;
-  const nextMode = currentMode === "compact" ? "expanded" : "compact";
+function trayTemplate() {
+  const online = link.connection === "online";
+  const status = latest.status;
+  const { listening, ...microphone } = listeningItem({ online, status, voice: latest.engine?.engine.voice });
+  const activeId = status?.activeUserId ?? null;
+  const activeName = KNOWN_USERS.find((u) => u.id === activeId)?.name ?? (online ? "nadie todavía" : "EV está cerrado");
+  const next = saved.mode === "compact" ? "expanded" : "compact";
   return [
     { label: "Mostrar EV", click: showWindow },
+    { label: next === "expanded" ? "Ampliar la ventana" : "Reducir la ventana", click: () => applyMode(next) },
+    { label: "Ajustes", click: () => openPanel("settings") },
+    { type: "separator" },
+    { ...microphone, click: () => sendFromTray({ type: "pause", paused: listening }) },
     {
-      label: nextMode === "expanded" ? "Modo expandido" : "Modo compacto",
-      click: () => applyWindowMode(nextMode),
+      label: `Perfil: ${activeName}`,
+      enabled: online,
+      submenu: profileItems({ users: KNOWN_USERS, activeId, redraw: updateTrayMenu, send: sendFromTray }),
     },
     { type: "separator" },
-    {
-      label: listening ? "Pausar escucha" : "Reanudar escucha",
-      click: () => sendFromTray(listening ? "ponte en pausa" : "oye EV"),
-    },
-    {
-      label: `Usuario: ${userDisplayName(activeUserId)}`,
-      submenu: KNOWN_USERS.map((user) => ({
-        label: user.name,
-        type: "checkbox",
-        checked: activeUserId === user.id,
-        click: () => sendFromTray(`soy ${user.name}`),
-      })),
-    },
-    { type: "separator" },
-    { label: "Cerrar solo la interfaz", click: quitApp },
-    { label: "Cerrar EV completamente", click: shutdownEverything },
+    { label: "Cerrar solo la ventana", click: quitApp },
+    { label: "Cerrar EV", click: () => void shutdownEverything() },
   ];
 }
 
 function updateTrayMenu() {
-  if (!tray) return;
-  tray.setContextMenu(Menu.buildFromTemplate(buildTrayTemplate()));
+  if (tray) tray.setContextMenu(Menu.buildFromTemplate(trayTemplate()));
 }
 
 function createTray() {
-  let icon = nativeImage.createEmpty();
-  try {
-    icon = nativeImage.createFromPath(assetPath("avatar_clean.png")).resize({ width: 16, height: 16 });
-  } catch (err) {
-    console.error("[EV desktop] No se pudo cargar el icono de la bandeja:", err.message);
-  }
-  tray = new Tray(icon);
-  tray.setToolTip("EV — Asistente personal");
+  const icon = nativeImage.createFromPath(path.join(ASSETS_DIR, firstAsset("local/avatar3d.ico", "local/avatar_clean.png", "avatar.ico")));
+  tray = new Tray(icon.isEmpty() ? icon : icon.resize({ width: 16, height: 16 }));
+  tray.setToolTip("EV, tu asistente");
   tray.on("double-click", showWindow);
   updateTrayMenu();
 }
 
-// ── Endurecimiento de seguridad ──────────────────────────────────────────────
-function hardenWebContents() {
+// ── Life cycle ───────────────────────────────────────────────────────────────
+function harden() {
   app.on("web-contents-created", (_event, contents) => {
-    contents.on("will-navigate", (e) => e.preventDefault());
-    contents.on("will-redirect", (e) => e.preventDefault());
-    contents.on("will-attach-webview", (e) => e.preventDefault());
+    for (const name of ["will-navigate", "will-redirect", "will-attach-webview"]) contents.on(name, (e) => e.preventDefault());
     contents.setWindowOpenHandler(() => ({ action: "deny" }));
   });
 }
 
-function denyAllPermissions() {
-  // La interfaz no necesita micrófono, cámara ni notificaciones: el motor captura el audio.
-  session.defaultSession.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));
-}
-
-// ── Ciclo de vida ────────────────────────────────────────────────────────────
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
-  hardenWebContents();
-  registerIpcHandlers();
-
+  registerScheme(protocol);
+  harden();
+  registerIpc();
   app.on("second-instance", showWindow);
   app.on("before-quit", () => {
     isQuitting = true;
   });
   app.on("will-quit", () => {
-    try {
-      statusServer?.close();
-    } catch {
-      /* ya cerrado */
-    }
+    globalShortcut.unregisterAll();
+    link.stop();
   });
+  app.on("window-all-closed", () => app.quit());
 
   app.whenReady().then(() => {
-    denyAllPermissions();
-    reloadToken();
-    startStatusServer();
+    saved = loadState(stateFile());
+    Menu.setApplicationMenu(null); // Its hidden accelerators would reload or zoom the window
+    // The engine owns the microphone; the page needs no permission at all
+    session.defaultSession.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));
+    session.defaultSession.setPermissionCheckHandler(() => false);
+    handleScheme(protocol, APP_ROOT);
     createWindow();
     createTray();
-    app.on("activate", () => {
-      if (BrowserWindow.getAllWindows().length === 0) createWindow();
-    });
-  });
-
-  app.on("window-all-closed", () => {
-    if (process.platform !== "darwin") app.quit();
+    applyShortcut(saved.shortcut);
+    link.start();
   });
 }

@@ -1,201 +1,90 @@
-import fs from "node:fs";
-import path from "node:path";
 import type { WakeWordDetector, WakeWordResult } from "./types.js";
+import { loadVoskModel, voskModelPath } from "../voskLoader.js";
+import { fold } from "../transcript.js";
+
+/** How the Spanish Vosk model writes "EV" after a greeting. Its everyday words ("vi", "di") are handled by mergeTranscripts. */
+const GREETED_NAMES = ["ev", "ivi", "ivy", "ibi", "eve", "evi", "heidi", "heydi", "y ve", "y vi", "y bi", "e uve", "i v i"];
+const GREETINGS = ["oye", "hola", "hey", "ey", "ok", "bueno"];
+/** Names that are not Spanish words: they count anywhere in the sentence. */
+const CLEAR_NAMES = ["ev", "ivi", "ivy", "ibi"];
+/** These also appear in normal speech ("ayer vi a Heidi"), so they count only at the start. */
+const LOOSE_NAMES = ["heidi", "heydi", "i v i", "e uve", "e v", "evi", "eve", "despierta"];
+
+const alternatives = (names: string[]) => [...names].sort((a, b) => b.length - a.length).map((n) => n.replace(/\s+/g, "\\s+")).join("|");
+const GREETED = new RegExp(`\\b(?:${GREETINGS.join("|")})[\\s,]+(?:${alternatives(GREETED_NAMES)})\\b`);
+const CLEAR_ANYWHERE = new RegExp(`\\b(?:${CLEAR_NAMES.join("|")})\\b`);
+const CLEAR_AT_START = new RegExp(`^(?:${CLEAR_NAMES.join("|")})\\b`);
+const LOOSE_AT_START = new RegExp(`^(?:${alternatives(LOOSE_NAMES)})\\b`);
 
 /**
- * Vosk Wake-word — 100% local, sin registro, sin API key (§18).
- * Usa el MISMO modelo Vosk que STT (data/models/vosk-model-es-0.42).
- * Detecta "EV" pronunciado como "I V I" (inglés) o "E V" / "e uve" (español).
+ * Wake word over Vosk transcripts — 100% local (§18). Shares the model with the speech recognizer.
  *
- * Ventajas vs Porcupine: sin correo corporativo, sin límite, open-source.
- * Grammar: ["ev", "i v i", "e uve", "hola ev", "hey ev", "hola i v i"]
- *
- * Uso:
- *   EV_WAKE_PROVIDER=vosk
- *   EV_VOSK_MODEL=data/models/vosk-model-es-0.42
- *   EV_WAKE_WORDS=EV,Hola EV,Hey EV
- *   EV_WAKE_WORD_SENSITIVITY=0.55  (no usado en Vosk, pero kept para compat)
+ * Sensitivity: from 0.5 the name alone activates EV anywhere in the sentence; from 0.3 only at the
+ * start; below 0.3 a greeting is required ("oye EV"). Configured phrases always count.
  */
 export class VoskWakeWordDetector implements WakeWordDetector {
   readonly name = "vosk-wakeword";
-  private phrases: string[];
-  private sensitivity: number;
-  private modelPath: string;
-  private vosk: unknown | null = null;
-  private model: unknown | null = null;
 
-  // Variantes fonéticas calibradas para Vosk español (§18)
-  // Vosk español a menudo transcribe "Oye EV / Hey EV / Oye Ivi" como "oye y ve", "oye y vi", "heidi", "ivi", "ibi", etc.
-  private static readonly EV_VARIANTS = [
-    // Oye + variantes
-    "oye y ve",
-    "oye y vi",
-    "oye y bi",
-    "oye ivi",
-    "oye ivy",
-    "oye ibi",
-    "oye ev",
-    "oye eve",
-    "oye heidi",
-    "oye heydi",
-    "oye gaby",
-    "oye david",
-    "oye beat",
-    "oye di",
-    "oye vi",
-    // Hey + variantes
-    "hey ivi",
-    "hey ivy",
-    "hey ibi",
-    "hey ev",
-    "hey eve",
-    "hey y vi",
-    "hey y ve",
-    "hey heidi",
-    "hey heydi",
-    // Hola + variantes
-    "hola ivi",
-    "hola ivy",
-    "hola ibi",
-    "hola ev",
-    "hola eve",
-    "hola y vi",
-    "hola y ve",
-    "hola heidi",
-    // Ok / Bueno
-    "ok ivi",
-    "ok ev",
-    "bueno ivi",
-    "bueno ev",
-    // Palabras sueltas fonéticas
-    "heidi",
-    "heydi",
-    "i v i",
-    "e uve",
-    "e v",
-    "ay vi",
-    "ai vi",
-    "y vi",
-    "y ve",
-    "ivi",
-    "ivy",
-    "ibi",
-    "evi",
-    "eve",
-    "ev",
-  ];
-
-  constructor(phrases: string[] = ["EV", "Hola EV", "Hey EV"], sensitivity = 0.55, modelPath = process.env["EV_VOSK_MODEL"] ?? "data/models/vosk-model-es-0.42") {
-    this.phrases = phrases;
-    this.sensitivity = sensitivity;
-    this.modelPath = path.resolve(modelPath);
-  }
+  constructor(
+    private phrases: string[] = ["EV", "Hola EV", "Hey EV"],
+    private sensitivity = 0.5,
+    private readonly modelPath = voskModelPath(),
+  ) {}
 
   configure(phrases: string[], sensitivity: number): void {
     this.phrases = phrases;
-    this.sensitivity = sensitivity;
+    this.sensitivity = Math.max(0, Math.min(1, sensitivity));
   }
 
   getPhrases(): string[] { return [...this.phrases]; }
   getSensitivity(): number { return this.sensitivity; }
 
-  private async loadModel(): Promise<void> {
-    if (this.model) return;
-    if (!fs.existsSync(this.modelPath)) {
-      throw new Error(
-        `VOSK_MODEL_NOT_FOUND: No existe ${this.modelPath}. Descarga:\n` +
-        `  curl -L https://alphacephei.com/vosk/models/vosk-model-es-0.42.zip -o /tmp/vosk.zip && unzip /tmp/vosk.zip -d data/models/\n` +
-        `Ver VOICE_SETUP.md`
-      );
-    }
-    try {
-      // @ts-ignore — optional dep
-      const mod = await import("vosk");
-      try { (mod as unknown as { setLogLevel?: (l: number) => void }).setLogLevel?.(-1); } catch {}
-      this.vosk = mod;
-      const { Model } = mod as unknown as { Model: new (p: string) => unknown };
-      this.model = new Model(this.modelPath);
-    } catch (e) {
-      throw new Error(`VOSK_LOAD_FAILED: ${(e as Error).message}`);
-    }
-  }
-
   async detect(input: string | Uint8Array): Promise<WakeWordResult> {
     if (typeof input === "string") return this.detectText(input);
+    const text = await this.transcribe(Buffer.from(input));
+    return text ? this.detectText(text) : { detected: false, confidence: 0 };
+  }
 
-    // Audio PCM: usa STT completo y luego busca wake en el texto (evita falsos positivos de grammar limitada)
-    // La grammar limitada forzaba todo silencio a "ev" → flood. Con STT completo, silencio → texto vacío → no detecta.
+  /** Full recognition, not a limited grammar: a grammar turned any noise into "ev". */
+  private async transcribe(audio: Buffer): Promise<string> {
+    if (rms(audio) < 300) return "";
+    const { vosk, model } = await loadVoskModel(this.modelPath);
+    const recognizer = new vosk.Recognizer({ model, sampleRate: 16000 });
     try {
-      await this.loadModel();
-      // Chequeo rápido de energía: si es silencio, no es wake
-      const buf = Buffer.from(input);
-      let sum = 0;
-      for (let i = 0; i < Math.min(buf.length, 3200); i += 2) {
-        const s = buf.readInt16LE(i);
-        sum += s * s;
-      }
-      const rms = Math.sqrt(sum / (Math.min(buf.length, 3200) / 2));
-      if (rms < 300) return { detected: false, confidence: 0 }; // silencio
-
-      const vosk = this.vosk as unknown as {
-        Recognizer: new (opts: { model: unknown; sampleRate: number }) => {
-          acceptWaveform: (data: Buffer, len: number) => boolean;
-          finalResult: () => { text: string };
-          result: () => { text: string };
-          partialResult: () => { partial: string };
-          free: () => void;
-        };
-      };
-      const rec = new vosk.Recognizer({ model: this.model!, sampleRate: 16000 });
-      const isFinalW = rec.acceptWaveform(buf, buf.length);
-      let text = "";
-      if (isFinalW) {
-        try { text = (rec.result() as unknown as { text: string }).text || ""; } catch {}
-      } else {
-        try { text = (rec.partialResult() as unknown as { partial: string }).partial || ""; } catch {}
-      }
-      if (!text) {
-        try { text = (rec.finalResult() as unknown as { text: string }).text || rec.result().text || ""; } catch { text = rec.result().text || ""; }
-      }
-      rec.free();
-      text = text.toLowerCase().trim();
-      if (!text) return { detected: false, confidence: 0 };
-      // Busca wake en el texto transcrito (más fiable que grammar)
-      for (const variant of VoskWakeWordDetector.EV_VARIANTS) {
-        if (text.includes(variant)) {
-          return { detected: true, phrase: variant, confidence: 0.9 };
-        }
-      }
-      for (const p of this.phrases) {
-        if (text.includes(p.toLowerCase())) return { detected: true, phrase: p, confidence: 0.92 };
-      }
-      return { detected: false, confidence: 0.1 };
-    } catch {
-      const text = new TextDecoder().decode(input);
-      return this.detectText(text);
+      recognizer.acceptWaveform(audio, audio.length);
+      return recognizer.finalResult().text?.trim() ?? "";
+    } finally {
+      recognizer.free();
     }
   }
 
-  private detectText(text: string): WakeWordResult {
-    const lower = text.toLowerCase().trim();
-    // 1. Variantes fonéticas exactas (ordenadas de más larga a más corta)
-    for (const variant of VoskWakeWordDetector.EV_VARIANTS) {
-      const escaped = variant.replace(/\s+/g, "\\s+");
-      const re = new RegExp(`(^|\\b)${escaped}(\\b|$)`, "i");
-      if (re.test(lower)) {
-        return { detected: true, phrase: variant, confidence: 0.9 };
-      }
-    }
-    // 2. Frases completas configuradas
-    const sorted = [...this.phrases].sort((a, b) => b.length - a.length);
-    for (const phrase of sorted) {
-      const isShort = phrase.toLowerCase() === "ev";
-      if (isShort) {
-        if (/\bev\b/i.test(text)) return { detected: true, phrase: "EV", confidence: 0.85 };
-      } else {
-        if (lower.includes(phrase.toLowerCase())) return { detected: true, phrase, confidence: 0.92 };
-      }
-    }
-    return { detected: false, confidence: 0 };
+  private detectText(input: string): WakeWordResult {
+    const text = fold(input).replace(/[¿¡]/g, "").trim();
+    const found = (match: RegExpExecArray | null, confidence: number): WakeWordResult | null =>
+      match ? { detected: true, phrase: match[0], confidence } : null;
+
+    const phrase = [...this.phrases]
+      .sort((a, b) => b.length - a.length)
+      .find((p) => !CLEAR_NAMES.includes(fold(p)) && new RegExp(`\\b${escapeRegExp(fold(p))}\\b`).test(text));
+    if (phrase) return { detected: true, phrase, confidence: 0.92 };
+
+    return (
+      found(GREETED.exec(text), 0.9) ??
+      (this.sensitivity >= 0.3 ? found(CLEAR_AT_START.exec(text) ?? LOOSE_AT_START.exec(text), 0.85) : null) ??
+      (this.sensitivity >= 0.5 ? found(CLEAR_ANYWHERE.exec(text), 0.8) : null) ??
+      { detected: false, confidence: 0 }
+    );
   }
+}
+
+function rms(pcm: Buffer): number {
+  const samples = Math.floor(pcm.length / 2);
+  if (samples === 0) return 0;
+  let sum = 0;
+  for (let i = 0; i < samples; i++) sum += pcm.readInt16LE(i * 2) ** 2;
+  return Math.sqrt(sum / samples);
+}
+
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }

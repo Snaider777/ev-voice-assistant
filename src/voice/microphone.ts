@@ -1,122 +1,148 @@
 import { EventEmitter } from "node:events";
 import fs from "node:fs";
-import path from "node:path";
-import { spawn, spawnSync } from "node:child_process";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+
+export interface MicrophoneOptions {
+  spawnImpl?: typeof spawn;
+  /** Path of sox.exe. By default SOX_PATH, then PATH, then the usual folders. */
+  soxPath?: string;
+  platform?: NodeJS.Platform;
+  /** How long to wait to see whether SoX fails at once. */
+  settleMs?: number;
+  /** First wait before restarting; it doubles up to `maxRestartMs`. */
+  restartMs?: number;
+  maxRestartMs?: number;
+  /** SoX is restarted after this long without audio. */
+  stallMs?: number;
+}
+
+const BENIGN = /WARN rate|WARN dither|clipped|sox WARN/i;
 
 /**
- * Microphone capture — Windows via SoX directo (sin node-record-lpcm16).
- * Provee AudioBuffer PCM 16kHz 16bit mono para Vosk.
- * Usa SoX con dispositivo por defecto para evitar tilde en AUDIODEV.
+ * Microphone capture through SoX: PCM 16 kHz, 16 bit, mono.
+ *
+ * Events: `data` (Uint8Array), `down` (reason: string) when capture stops by itself and `up` when it
+ * works again. It keeps retrying until stop() is called.
  */
 export class Microphone extends EventEmitter {
-  private proc: ReturnType<typeof spawn> | null = null;
-  private isRecording = false;
+  private readonly opts: Required<Omit<MicrophoneOptions, "soxPath">> & { soxPath?: string };
+  private proc: ChildProcess | null = null;
+  private recording = false;
+  private receiving = false;
+  private failures = 0;
+  private lastError = "";
+  private lastDataAt = 0;
+  private restartTimer: NodeJS.Timeout | null = null;
+  private watchdog: NodeJS.Timeout | null = null;
+
+  constructor(options: MicrophoneOptions = {}) {
+    super();
+    this.opts = {
+      spawnImpl: options.spawnImpl ?? spawn,
+      platform: options.platform ?? process.platform,
+      settleMs: options.settleMs ?? 200,
+      restartMs: options.restartMs ?? 1000,
+      maxRestartMs: options.maxRestartMs ?? 30_000,
+      stallMs: options.stallMs ?? 6000,
+      ...(options.soxPath ? { soxPath: options.soxPath } : {}),
+    };
+  }
 
   private findSox(): string | null {
+    if (this.opts.soxPath) return this.opts.soxPath;
     const envPath = process.env.SOX_PATH || process.env.SOX;
-    if (envPath && fs.existsSync(envPath)) return envPath;
-    if (envPath && fs.existsSync(envPath + ".exe")) return envPath + ".exe";
+    for (const p of envPath ? [envPath, `${envPath}.exe`] : []) if (fs.existsSync(p)) return p;
     try {
-      const cmd = process.platform === "win32" ? "where sox" : "which sox";
-      const out = spawnSync(cmd, { shell: true, encoding: "utf-8" });
-      if (out.status === 0 && out.stdout.trim()) {
-        const first = out.stdout.trim().split(/\r?\n/)[0]!.trim();
-        if (first && fs.existsSync(first)) return first;
-      }
-    } catch {}
+      const out = spawnSync(this.opts.platform === "win32" ? "where.exe" : "which", ["sox"], { encoding: "utf-8", windowsHide: true });
+      const first = out.status === 0 ? out.stdout.trim().split(/\r?\n/)[0]?.trim() : "";
+      if (first && fs.existsSync(first)) return first;
+    } catch {
+      // not in PATH: try the usual folders
+    }
     const candidates = [
       "C:\\Program Files (x86)\\sox-14-4-2\\sox.exe",
       "C:\\Program Files\\sox-14-4-2\\sox.exe",
       "C:\\sox\\sox.exe",
       "C:\\Program Files (x86)\\sox\\sox.exe",
     ];
-    for (const p of candidates) if (fs.existsSync(p)) return p;
-    return null;
+    return candidates.find((p) => fs.existsSync(p)) ?? null;
   }
 
   async start(): Promise<void> {
-    if (this.isRecording) return;
-    this.isRecording = true;
-
-    const soxPath = this.findSox();
-    if (!soxPath && process.platform === "win32") {
-      throw new Error(
-        "SoX no encontrado. Instala SoX: https://sourceforge.net/projects/sox/files/sox/14.4.2/sox-14-4-2-win-setup.exe/download\n" +
-        "Añade sox.exe al PATH y reinicia la terminal. Verifica: sox --version\n" +
-        "O setea SOX_PATH=C:\\Program Files (x86)\\sox-14-4-2\\sox.exe en .env"
-      );
+    if (this.recording) return;
+    const sox = this.findSox() ?? (this.opts.platform === "win32" ? null : "sox");
+    if (!sox) throw new Error("SOX_NOT_FOUND: falta SoX, el programa que captura el micrófono. Instálalo como explica VOICE_SETUP.md o indica su ruta en SOX_PATH.");
+    this.recording = true;
+    this.failures = 0;
+    this.launch(sox);
+    await new Promise((r) => setTimeout(r, this.opts.settleMs));
+    if (!this.proc) {
+      const reason = this.lastError || "SoX se cerró al iniciar";
+      await this.stop();
+      throw new Error(`MIC_START_FAILED: ${reason}. Revisa el micrófono en Configuración → Sonido → Entrada.`);
     }
+    this.watchdog = setInterval(() => {
+      if (this.proc && Date.now() - this.lastDataAt > this.opts.stallMs) {
+        this.lastError = "el micrófono dejó de enviar audio";
+        this.proc.kill();
+      }
+    }, Math.max(20, this.opts.stallMs / 3));
+    this.watchdog.unref();
+  }
 
-    const soxCmd = soxPath ?? "sox";
-    // Array EXACTO requerido para Windows (ver tarea): -t waveaudio default -q --rate 16000 --channels 1 --encoding signed-integer --bits 16 --type raw -
-    const args = process.platform === "win32"
-      ? ["-t", "waveaudio", "default", "-q", "--rate", "16000", "--channels", "1", "--encoding", "signed-integer", "--bits", "16", "--type", "raw", "-"]
-      : ["--default-device", "-q", "--rate", "16000", "--channels", "1", "--encoding", "signed-integer", "--bits", "16", "--type", "raw", "-"];
+  private launch(sox: string): void {
+    const input = this.opts.platform === "win32" ? ["-t", "waveaudio", "default"] : ["--default-device"];
+    const args = [...input, "-q", "--rate", "16000", "--channels", "1", "--encoding", "signed-integer", "--bits", "16", "--type", "raw", "-"];
+    const child = this.opts.spawnImpl(sox, args, { stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+    this.proc = child;
+    this.lastDataAt = Date.now();
 
-    console.log(`[EV][mic] Iniciando SoX: ${soxCmd} ${args.join(" ")}`);
-
-    const cp = spawn(soxCmd, args, { stdio: ["ignore", "pipe", "pipe"] });
-    this.proc = cp;
-
-    cp.stdout.on("data", (chunk: Buffer) => {
+    child.stdout?.on("data", (chunk: Buffer) => {
+      if (this.proc !== child) return;
+      this.lastDataAt = Date.now();
+      this.failures = 0;
+      if (!this.receiving) {
+        this.receiving = true;
+        this.emit("up");
+      }
       this.emit("data", new Uint8Array(chunk));
     });
-
-    // Captura stderr de SoX — filtra warnings benignos (rate clipping, dither)
-    cp.stderr.on("data", (data: Buffer) => {
+    child.stderr?.on("data", (data: Buffer) => {
       const msg = data.toString().trim();
-      // Suprimir warnings benignos que aparecen al cerrar o en audio normal
-      if (/WARN rate|WARN dither|clipped|sox WARN/i.test(msg)) return;
-      if (msg.length === 0) return;
-      console.error("[SoX Error]:", msg);
-      this.emit("error", new Error(msg));
+      if (msg && !BENIGN.test(msg)) this.lastError = msg.slice(0, 300);
     });
 
-    cp.on("error", (err: Error) => {
-      const msg = (err as NodeJS.ErrnoException).code === "ENOENT" ? `SoX no encontrado en ${soxCmd}` : err.message;
-      console.error("[SoX Error]:", msg);
-      this.emit("error", new Error(msg));
-    });
-
-    cp.on("close", (code) => {
-      if (code !== 0 && code !== null && this.isRecording) {
-        const msg = `SoX salió con código ${code}. Verifica micrófono en Configuración → Sonido → Entrada.`;
-        console.error("[SoX Error]:", msg);
-        this.emit("error", new Error(msg));
-      }
-    });
-
-    // Espera un poco para ver si SoX falla rápido (ej. no default device)
-    await new Promise((r) => setTimeout(r, 200));
-    if (cp.exitCode !== null && cp.exitCode !== 0) {
-      throw new Error(`SoX falló al iniciar (código ${cp.exitCode}). Revisa [SoX Error] arriba.`);
-    }
+    const ended = (reason: string) => {
+      if (this.proc !== child) return; // "error" and "close" may both arrive
+      this.proc = null;
+      if (!this.recording) return;
+      if (this.receiving || this.failures === 0) this.emit("down", this.lastError || reason);
+      this.receiving = false;
+      const wait = Math.min(this.opts.maxRestartMs, this.opts.restartMs * 2 ** this.failures++);
+      this.restartTimer = setTimeout(() => {
+        this.restartTimer = null;
+        if (this.recording) this.launch(sox);
+      }, wait);
+      this.restartTimer.unref();
+    };
+    child.on("error", (e: NodeJS.ErrnoException) => ended(e.code === "ENOENT" ? `no encontré SoX en ${sox}` : e.message));
+    child.on("close", (code) => ended(`SoX se cerró (código ${code ?? "ninguno"})`));
   }
 
   async stop(): Promise<void> {
-    if (!this.isRecording) return;
-    this.isRecording = false;
-    if (this.proc) {
-      try {
-        // Enviar SIGINT primero para un cierre limpio (evita warnings de rate clipping)
-        if (process.platform === "win32") {
-          // En Windows, kill() envía SIGTERM que es lo más limpio disponible
-          this.proc.kill("SIGTERM");
-        } else {
-          this.proc.kill("SIGINT");
-        }
-        // Esperar brevemente para que cierre limpio
-        await new Promise((r) => setTimeout(r, 100));
-        // Si sigue vivo, forzar cierre
-        if (!this.proc.killed) {
-          this.proc.kill("SIGKILL");
-        }
-      } catch {}
-    }
+    this.recording = false;
+    this.receiving = false;
+    if (this.restartTimer) clearTimeout(this.restartTimer);
+    if (this.watchdog) clearInterval(this.watchdog);
+    this.restartTimer = null;
+    this.watchdog = null;
+    const child = this.proc;
     this.proc = null;
+    child?.kill();
   }
 
+  /** True only while audio is really arriving. */
   isActive(): boolean {
-    return this.isRecording;
+    return this.recording && this.receiving;
   }
 }

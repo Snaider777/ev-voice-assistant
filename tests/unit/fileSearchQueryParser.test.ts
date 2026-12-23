@@ -3,9 +3,9 @@ import { parseFileQuery, type ParsedFileQuery } from "../../src/tools/filesystem
 
 type Expected = Partial<ParsedFileQuery> & { terms: string[]; extensions: string[] };
 
-const IMAGES = [".png", ".jpg", ".jpeg", ".webp"];
-const AUDIO = [".mp3", ".wav", ".m4a"];
-const VIDEO = [".mp4", ".mkv", ".mov"];
+const IMAGES = [".png", ".jpg", ".jpeg", ".webp", ".heic", ".gif"];
+const AUDIO = [".mp3", ".wav", ".m4a", ".ogg", ".flac"];
+const VIDEO = [".mp4", ".mkv", ".mov", ".avi", ".webm"];
 
 describe("parseFileQuery — Spanish spoken file queries", () => {
   const cases: Array<[string, Expected]> = [
@@ -48,6 +48,37 @@ describe("parseFileQuery — Spanish spoken file queries", () => {
     expect(parsed.terms).toEqual(expected.terms);
     expect(parsed.extensions).toEqual(expected.extensions);
     expect(parsed.folderAlias).toBe(expected.folderAlias);
+  });
+
+  it("reads 'último' and dates as sorting and filters, not as name terms", () => {
+    const now = new Date(2026, 10, 19, 15, 0); // Thursday
+    expect(parseFileQuery("busca el último pdf en descargas", { now })).toMatchObject({
+      terms: [],
+      extensions: [".pdf"],
+      folderAlias: "descargas",
+      recent: true,
+    });
+    expect(parseFileQuery("busca el pdf que descargué ayer", { now })).toMatchObject({
+      terms: [],
+      extensions: [".pdf"],
+      folderAlias: "descargas",
+      since: new Date(2026, 10, 18),
+      until: new Date(2026, 10, 19),
+    });
+    expect(parseFileQuery("los informes de esta semana", { now }).since).toEqual(new Date(2026, 10, 16));
+    expect(parseFileQuery("ayer.mp3", { now })).toEqual({ terms: ["ayer"], extensions: [".mp3"], wantsFolder: false });
+  });
+
+  it("treats a language as a topic unless it names a file type", () => {
+    expect(parseFileQuery("busca mi curso de java")).toMatchObject({ terms: ["curso", "java"], extensions: [] });
+    expect(parseFileQuery("busca los archivos java del servidor")).toMatchObject({ terms: ["servidor"], extensions: [".java"] });
+    expect(parseFileQuery("servidor punto java")).toMatchObject({ terms: ["servidor"], extensions: [".java"] });
+  });
+
+  it("keeps type words as names when a folder is wanted", () => {
+    expect(parseFileQuery("abre la carpeta scripts")).toMatchObject({ terms: ["scripts"], extensions: [], wantsFolder: true });
+    expect(parseFileQuery("Fotos viaje", { foldersOnly: true })).toMatchObject({ terms: ["fotos", "viaje"], extensions: [] });
+    expect(parseFileQuery("busca las fotos de la carpeta viaje")).toMatchObject({ terms: [], folderHint: "viaje", wantsFolder: false });
   });
 
   it("detects folder requests ('carpeta')", () => {

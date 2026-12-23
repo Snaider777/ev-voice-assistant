@@ -2,7 +2,7 @@ import { describe, it, expect } from "vitest";
 import { UserRegistry } from "../../src/core/users/registry.js";
 import { createPrimaryProfile, createSecondaryProfile, profilesFromConfig } from "../../src/core/users/defaults.js";
 import { PronunciationDictionary } from "../../src/core/users/pronunciation.js";
-import { SessionManager, detectUserSwitchIntent } from "../../src/core/users/session.js";
+import { SessionManager, detectUserSwitchIntent, readIntroduction, readUserSwitch } from "../../src/core/users/session.js";
 
 describe("users", () => {
   it("alex profile defaults", () => {
@@ -76,6 +76,24 @@ describe("users", () => {
     expect(detectUserSwitchIntent("busca información sobre Sam Altman", r)).toBeNull();
   });
 
+  it("understands an introduction without punctuation, and doubts what is not a request", () => {
+    const r = new UserRegistry();
+    r.register(createPrimaryProfile({ aliases: ["alex torres"] }));
+    r.register(createSecondaryProfile());
+    expect(readUserSwitch("soy Sam qué hora es", r)).toEqual({ userId: "sam", rest: "qué hora es", certainty: "likely" });
+    expect(readUserSwitch("soy Alex Torres abre Word", r)).toEqual({ userId: "alex", rest: "abre Word", certainty: "likely" });
+    expect(readUserSwitch("cambia a Sam por favor", r)).toEqual({ userId: "sam", rest: "", certainty: "clear" });
+    expect(readUserSwitch("buenos días EV soy Sam qué hora es", r)).toEqual({ userId: "sam", rest: "qué hora es", certainty: "likely" });
+    expect(readUserSwitch("no soy Alex, soy Sam", r)).toEqual({ userId: "sam", rest: "", certainty: "clear" });
+    expect(readUserSwitch("no soy Sam", r)).toBeNull();
+    expect(readUserSwitch("me llamo Sam", r)).toBeNull();
+    expect(readIntroduction("hola, me llamo Sam", r)).toMatchObject({ userId: "sam", certainty: "clear" });
+    expect(readIntroduction("me llamo Samuel", r)).toBeNull();
+    expect(readUserSwitch("soy Sam el de siempre", r)!.certainty).toBe("doubtful");
+    expect(detectUserSwitchIntent("soy Sam el de siempre", r)).toBeNull();
+    for (const text of ["cambia a Sam el turno del lunes", "cambia a Sam y a su hermano", "ahora está Sam en la casa", "soy samuel", "soy amigo de Sam qué hora es"]) expect(readUserSwitch(text, r)).toBeNull();
+  });
+
   it("profiles come from configuration", () => {
     const [p] = profilesFromConfig([{ id: "ana", displayName: "Ana", aliases: ["anita"], persona: "Le gusta el café.", permissionsMode: "SAFE" }], "es-MX");
     expect(p!.spokenName).toBe("Ana");
@@ -83,6 +101,11 @@ describe("users", () => {
     expect(p!.permissions.mode).toBe("SAFE");
     expect(p!.persona).toBe("Le gusta el café.");
     expect(() => profilesFromConfig([{ id: "Con Espacio", displayName: "X" }])).toThrow();
+  });
+
+  it("a profile without its own mode takes the configured one", () => {
+    const profiles = profilesFromConfig([{ id: "ana", displayName: "Ana" }, { id: "leo", displayName: "Leo", permissionsMode: "NORMAL" }], "es", "SAFE");
+    expect(profiles.map((p) => p.permissions.mode)).toEqual(["SAFE", "NORMAL"]);
   });
 
   it("SessionManager isolates context", () => {

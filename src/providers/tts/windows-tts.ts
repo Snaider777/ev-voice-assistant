@@ -1,98 +1,97 @@
 import type { TextToSpeechProvider, TTSOptions, SynthesisResult } from "./types.js";
-import { execFile } from "node:child_process";
+import { SpeechProcess, type SpawnImpl } from "./process.js";
+
+export interface WindowsTTSOptions {
+  /** SAPI voice name. Without it, the best installed Spanish voice is used. */
+  voice?: string;
+  /** SAPI rate, -10 to 10. */
+  rate?: number;
+  spawnImpl?: SpawnImpl;
+}
+
+const clampRate = (rate: number) => Math.max(-10, Math.min(10, Math.round(rate)));
+
+/** SAPI goes from a third of the normal speed (-10) to three times (10). */
+export function sapiRate(baseRate: number, speed = 1): number {
+  return clampRate(baseRate + (10 * Math.log(Math.max(0.25, speed))) / Math.log(3));
+}
+
+// The requested voice may not be installed: then the best Spanish one is used.
+const SELECT_VOICE = `
+  $selected = $false;
+  if ($env:EV_TTS_VOICE) { try { $synth.SelectVoice($env:EV_TTS_VOICE); $selected = $true } catch {} }
+  if (-not $selected) {
+    $es = $synth.GetInstalledVoices() | Where-Object { $_.Enabled -and $_.VoiceInfo.Culture.Name -match '^es' };
+    $female = $es | Where-Object { $_.VoiceInfo.Gender -eq 'Female' };
+    $pick = $null;
+    foreach ($name in @('Sabina','Helena','Laura')) {
+      if (-not $pick) { $pick = $female | Where-Object { $_.VoiceInfo.Name -match $name } | Select-Object -First 1 }
+    }
+    if (-not $pick) { $pick = $female | Select-Object -First 1 }
+    if (-not $pick) { $pick = $es | Select-Object -First 1 }
+    if ($pick) { try { $synth.SelectVoice($pick.VoiceInfo.Name) } catch {} }
+  }
+`;
 
 /**
  * Windows TTS nativo — 100% local, sin API key, sin internet (§20).
- * Voz femenina EV fluida: Sabina Desktop (es-MX) o Helena (es-ES).
- * Usa System.Speech.Synthesis directamente a altavoces (no wav intermedio).
- * Rate 2 = voz ágil, inteligente, estilo E.V. cinemático sin ser robot.
+ * Usa System.Speech.Synthesis directamente a los altavoces, sin archivo intermedio.
+ * El texto viaja en una variable de entorno: nunca se interpola en el comando.
  */
 export class WindowsTTSProvider implements TextToSpeechProvider {
   readonly name = "windows-tts";
-  private preferredVoice: string | null;
-  private rate: number;
+  private readonly voice: string | null;
+  private readonly rate: number;
+  private readonly process: SpeechProcess;
+  private generation = 0;
 
-  constructor(voice?: string, rate?: number) {
-    // Rate desde env o argumento, default 1.2 (un poco más lento, pedido usuario)
+  constructor(options: WindowsTTSOptions = {}) {
     const envRate = Number(process.env.EV_SPEECH_RATE ?? "1.2");
-    const resolvedRate = rate ?? (isNaN(envRate) ? 1.2 : envRate);
-    // SAPI Rate -10..10, 1 es natural, 2 rápido
-    this.rate = Math.max(-10, Math.min(10, Math.round(resolvedRate)));
-
-    const envVoice = process.env.EV_TTS_VOICE;
-    if (voice) {
-      this.preferredVoice = voice;
-    } else if (envVoice && envVoice.includes("Desktop")) {
-      // Nombre SAPI completo ej: "Microsoft Sabina Desktop" -> usar directo
-      this.preferredVoice = envVoice;
-    } else if (envVoice && (envVoice.includes("Sabina") || envVoice.includes("Helena") || envVoice.includes("Laura"))) {
-      this.preferredVoice = envVoice;
-    } else {
-      // null = auto-detectar mejor voz española femenina
-      this.preferredVoice = null;
-    }
+    this.rate = clampRate(options.rate ?? (Number.isFinite(envRate) ? envRate : 1.2));
+    this.voice = options.voice ?? process.env.EV_TTS_VOICE ?? null;
+    this.process = new SpeechProcess(options.spawnImpl);
   }
 
-  async synthesize(text: string, _options?: TTSOptions): Promise<SynthesisResult> {
-    // Usa voz del option si viene explícita
-    const overrideVoice = _options?.voice;
-    const effectiveVoice = overrideVoice && overrideVoice.includes("Desktop") ? overrideVoice : this.preferredVoice;
-    const effectiveRate = _options?.speed !== undefined ? Math.round(_options.speed) : this.rate;
-
-    // El texto (que puede venir de páginas web o del LLM) viaja en una variable de entorno:
-    // nunca se interpola en el comando (antes: posible inyección a través de cmd.exe).
-
-    const voiceSelection = effectiveVoice
-      ? "$synth.SelectVoice($env:EV_TTS_VOICE);"
-      : `
-        $esVoices = $synth.GetInstalledVoices() | Where-Object { $_.VoiceInfo.Culture.Name -match '^es' -and $_.Enabled };
-        $femaleVoices = $esVoices | Where-Object { $_.VoiceInfo.Gender -eq 'Female' };
-        $preferred = @('Sabina','Helena','Laura','Zira');
-        $selected = $null;
-        foreach ($pref in $preferred) {
-          $found = $femaleVoices | Where-Object { $_.VoiceInfo.Name -match $pref } | Select-Object -First 1;
-          if ($found) { $selected = $found; break; }
-        }
-        if (-not $selected) { $selected = $femaleVoices | Select-Object -First 1; }
-        if (-not $selected) { $selected = $esVoices | Select-Object -First 1; }
-        if ($selected) { try { $synth.SelectVoice($selected.VoiceInfo.Name); } catch {} }
-      `;
-
-    const rateInt = Math.max(-10, Math.min(10, Math.round(effectiveRate)));
-    // SYNTH DIRECTO A ALTAVOCES: Speak bloquea hasta terminar, sin wav intermedio -> más fluido y confiable
-    const psScript = [
+  async synthesize(text: string, options?: TTSOptions): Promise<SynthesisResult> {
+    const generation = this.generation;
+    const requested = options?.voice && options.voice !== "default" ? options.voice : this.voice;
+    const voice = requested && requested !== "default" ? requested : "";
+    const volume = Math.round(Math.max(0, Math.min(1, options?.volume ?? 1)) * 100);
+    const script = [
+      "$ErrorActionPreference = 'Stop';",
       "Add-Type -AssemblyName System.Speech;",
       "$synth = New-Object System.Speech.Synthesis.SpeechSynthesizer;",
-      voiceSelection,
-      `$synth.Rate = ${rateInt};`,
-      "$synth.Volume = 100;",
+      SELECT_VOICE,
+      `$synth.Rate = ${sapiRate(this.rate, options?.speed)};`,
+      `$synth.Volume = ${volume};`,
       "$synth.Speak($env:EV_TTS_TEXT);",
       "$synth.Dispose();",
     ].join(" ");
 
-
-    await new Promise<void>((resolve, reject) => {
-      const env = { ...process.env, EV_TTS_TEXT: text, EV_TTS_VOICE: effectiveVoice ?? "" };
-      execFile("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", psScript], { timeout: 30000, env, windowsHide: true }, (err, _stdout, stderr) => {
-        if (err) {
-          const detail = stderr?.slice(0, 300) ?? err.message;
-          reject(new Error(`WINDOWS_TTS_FAILED: ${detail}`));
-        } else resolve();
+    let outcome: "done" | "cancelled";
+    try {
+      outcome = await this.process.run({
+        command: "powershell.exe",
+        args: ["-NoProfile", "-NonInteractive", "-Command", script],
+        env: { EV_TTS_TEXT: text, EV_TTS_VOICE: voice },
+        timeoutMs: 20_000 + text.length * 200, // slow voices need about 0.1 s per character
       });
-    });
-
-    // No wav file needed — audio ya sonó. Devolvemos dummy audio para compatibilidad con speakText fallback
-    const duration = Math.max(0.5, text.length * 0.055);
-    const audio = new TextEncoder().encode(`WINDOWS_TTS_SPOKEN:${text.length}`);
-    // Marca como ya reproducido para que speakText NO intente MediaPlayer de nuevo
-    (audio as unknown as { _alreadyPlayed?: boolean })._alreadyPlayed = true as unknown as boolean;
-    return { audio, text, duration, voice: effectiveVoice ?? "windows-sapi-sabina" };
+    } catch (e) {
+      throw new Error(`WINDOWS_TTS_FAILED: ${(e as Error).message}`);
+    }
+    const cancelled = outcome === "cancelled" || generation !== this.generation;
+    return {
+      audio: new Uint8Array(),
+      text,
+      duration: Math.max(0.5, text.length * 0.055),
+      voice: voice || "windows-sapi",
+      played: !cancelled,
+      ...(cancelled ? { cancelled: true } : {}),
+    };
   }
 
   async stop(): Promise<void> {
-    try {
-      const { exec: exec2 } = await import("node:child_process");
-      exec2(`powershell -NoProfile -NonInteractive -Command "Get-Process powershell -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -match 'System.Speech' } | Stop-Process -Force"`, () => {});
-    } catch {}
+    this.generation++;
+    await this.process.kill();
   }
 }

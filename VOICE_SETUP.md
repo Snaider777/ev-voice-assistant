@@ -1,195 +1,90 @@
-# VOICE_SETUP — EV voz real (Windows)
+# Voz real en Windows
 
-Este proyecto ya funciona con **mocks** (CI sin hardware). Para voz real, cambia 3 providers vía `.env`. Todo es **local-first** cuando es posible.
+EV funciona por texto sin instalar nada de esto. Para hablarle hacen falta cuatro piezas, todas locales: el audio del micrófono no sale de la PC ni se guarda en disco.
 
-## Resumen rápido
+| Pieza | Para qué | Obligatoria |
+|---|---|---|
+| **SoX** | Captura el micrófono | Sí |
+| **Vosk** | Oye "Oye EV" y detecta el final de cada frase | Sí |
+| **Whisper** (whisper.cpp) | Vuelve a transcribir cada orden con más precisión | No. Sin él, EV usa solo Vosk |
+| **Piper** | Voz de EV | No. Sin él, EV usa las voces de Windows |
 
-| Componente | Mock (default) | Real local (recomendado) | Cloud alternativo |
-|------------|----------------|--------------------------|-------------------|
-| **Wake-word** | `MockWakeWordDetector` (heurística texto) | **Porcupine** (`@picovoice/porcupine-node`) o **openWakeWord** | — |
-| **STT** | `MockSTTProvider` | **whisper.cpp** (`whisper-node`) o **@xenova/transformers** WASM | OpenAI Whisper API |
-| **TTS** | `MockTTSProvider` | **Piper** (`piper.exe` + `.onnx`) | **EdgeTTS** (`edge-tts`) gratis |
+## 1. SoX
 
-Cambia en `.env`:
+Instala SoX 14.4 para Windows desde <https://sourceforge.net/projects/sox/>. EV lo busca en el PATH y en `C:\Program Files (x86)\sox-14-4-2`. Si está en otra carpeta, indícala en `SOX_PATH`.
+
+```powershell
+sox --version
+```
+
+## 2. Vosk
+
+El paquete `vosk` se instala con `npm install`. Es nativo y opcional: si no se puede compilar, npm lo omite y EV sigue por texto. Compilarlo requiere las herramientas de C++ de Visual Studio.
+
+Descarga el modelo `vosk-model-es-0.42` de <https://alphacephei.com/vosk/models> y descomprímelo en `data/models/`. En `.env`:
 
 ```ini
-EV_WAKE_PROVIDER=porcupine   # o mock
-PICOVOICE_ACCESS_KEY=...     # solo porcupine
-EV_STT_PROVIDER=whisper      # o mock
-EV_WHISPER_MODEL=data/models/ggml-base.bin
-EV_TTS_PROVIDER=piper        # o mock / edge-tts
-EV_TTS_VOICE=data/piper/voices/es_ES-sharvard-medium.onnx
+EV_WAKE_PROVIDER=vosk            # el único motor disponible
+EV_STT_PROVIDER=vosk
+EV_VOSK_MODEL=data/models/vosk-model-es-0.42
 ```
 
-Luego `npm run dev` ya usa los reales (factories en `src/providers/*`).
+El modelo grande usa unos 3 GB de memoria y puede tardar más de un minuto en cargar la primera vez. Mientras tanto la ventana dice "Cargando la voz" y puedes escribirle a EV. En una PC con poca memoria usa `vosk-model-small-es-0.42`, que entiende peor pero carga enseguida.
 
----
+## 3. Whisper (opcional)
 
-## 1) Wake-word — Porcupine (local, <500ms)
+1. Descarga una versión de `whisper-server` de <https://github.com/ggml-org/whisper.cpp/releases> y ponla en `data/models/whisper/bin/Release/`. La variante CUDA necesita una GPU NVIDIA.
+2. Descarga `ggml-large-v3-turbo-q5_0.bin` de <https://huggingface.co/ggerganov/whisper.cpp> y ponlo en `data/models/whisper/`.
 
-**Por qué:** “EV” es corto y da falsos positivos; Porcupine es el más preciso local con sensibilidad configurable.
-
-**Instalación:**
-
-```bash
-npm install @picovoice/porcupine-node
-```
-
-1. Crea cuenta gratis en https://console.picovoice.ai/ → copia `AccessKey`
-2. En `.env`:
+EV abre el servidor solo en `127.0.0.1` y lo cierra al salir. En una PC con GPU cada orden tarda entre 0,5 y 1,5 segundos.
 
 ```ini
-EV_WAKE_PROVIDER=porcupine
-PICOVOICE_ACCESS_KEY=tu_access_key
-EV_WAKE_WORDS=EV,Hola EV,Hey EV
-EV_WAKE_WORD_SENSITIVITY=0.6
-```
-
-3. (Opcional) Entrena “EV” custom: Picovoice Console → Porcupine → Train keyword → descarga `EV_es_windows.ppn` a `data/wakeword/EV.ppn` y `Hola-EV_es_windows.ppn` a `data/wakeword/Hola-EV.ppn`.
-
-**Alternativa sin clave — openWakeWord (100% local, sin cloud):**
-
-```bash
-pip install openwakeword
-# o: npm install openwakeword  (si existe binding)
-# Modelo: data/wakeword/ev.tflite
-```
-
-En `src/voice/wakeword/porcupine.ts:1` cambia `EV_WAKE_PROVIDER=openwakeword` y apunta al `.tflite`.
-
-**Prueba sin micrófono (ya funciona):**
-
-```ts
-import { PorcupineWakeWordDetector } from "./src/voice/wakeword/porcupine.js";
-const d = new PorcupineWakeWordDetector(["EV","Hola EV"], 0.6);
-await d.detect("Hola EV, abre GitHub"); // → {detected:true, phrase:"Hola EV"}
-```
-
-**Prueba con micrófono real** (cuando conectes `node-record-lpcm16`):
-
-```ts
-// El VoicePipeline ya maneja AudioBuffer 16kHz PCM
-await pipeline.handleAudio(pcmBuffer);
-```
-
-Si ves falsos positivos con “EV”, sube `EV_WAKE_WORD_SENSITIVITY=0.7` y usa “Hola EV” como confirmación (§18).
-
----
-
-## 2) STT — Whisper (local, GPU) ✅ instalado
-
-EV usa **dos motores a la vez**:
-
-- **Vosk** (`data/models/vosk-model-es-0.42`) escucha en tiempo real: detecta "Oye EV" y el final de cada frase.
-- **Whisper large-v3-turbo** (whisper.cpp con CUDA, en una GPU NVIDIA local) re-transcribe cada orden con mucha más precisión
-  (~0.3–1 s por orden). Si Whisper no está disponible, EV sigue funcionando solo con Vosk.
-
-Archivos (ya descargados y verificados con SHA-256, ~1.8 GB en total):
-
-| Archivo | Origen |
-|---|---|
-| `data/models/whisper/bin/Release/whisper-server.exe` (+ DLL CUDA 12.4) | GitHub oficial `ggml-org/whisper.cpp`, release `b5454`, `whisper-bin-win-cuda-12.4.0-x64.zip` |
-| `data/models/whisper/ggml-large-v3-turbo-q5_0.bin` | Hugging Face `ggerganov/whisper.cpp` |
-
-EV arranca `whisper-server` solo (escucha únicamente en `127.0.0.1:8178`), y lo cierra al salir. El audio nunca se guarda en disco.
-
-Variables opcionales en `.env`:
-
-```ini
-EV_WHISPER_REFINE=true          # false = usar solo Vosk
+EV_WHISPER_REFINE=true          # false: usar solo Vosk
 EV_WHISPER_PORT=8178
-EV_WHISPER_SERVER=data/models/whisper/bin/Release/whisper-server.exe
-EV_WHISPER_MODEL=data/models/whisper/ggml-large-v3-turbo-q5_0.bin
-EV_DEBUG_VOICE=true             # muestra lo que oyó Vosk y lo que corrigió Whisper
+# EV_WHISPER_SERVER=ruta\al\whisper-server.exe
+# EV_WHISPER_MODEL=ruta\al\modelo.bin
 ```
 
-Correcciones propias de palabras: `config/voice-corrections.json` (ver `docs/VOICE_COMMANDS_GUIDE.md`).
+## 4. Voz de EV
 
----
-
-## 3) TTS — Piper (local, rápido, voz original)
-
-**Piper es la recomendada** — no clona voz de actor, es original y configurable (§20).
-
-**Instalación binario (Windows):**
-
-1. Descarga de https://github.com/rhasspy/piper/releases → `piper_windows_amd64.zip`
-2. Descomprime a `data/piper/piper.exe`
-3. Descarga voz española (ej. `es_ES-sharvard-medium`):
-
-```bash
-mkdir -p data/piper/voices
-curl -L https://huggingface.co/rhasspy/piper-voices/resolve/main/es/es_ES/sharvard/medium/es_ES-sharvard-medium.onnx -o data/piper/voices/es_ES-sharvard-medium.onnx
-curl -L https://huggingface.co/rhasspy/piper-voices/resolve/main/es/es_ES/sharvard/medium/es_ES-sharvard-medium.onnx.json -o data/piper/voices/es_ES-sharvard-medium.onnx.json
-```
-
-`.env`:
+**Piper** suena mejor. Descarga `piper_windows_amd64.zip` de <https://github.com/rhasspy/piper/releases> en `data/piper/`, y una voz en español de <https://huggingface.co/rhasspy/piper-voices> en `data/piper/voices/`. Cada voz son dos archivos: `.onnx` y `.onnx.json`.
 
 ```ini
 EV_TTS_PROVIDER=piper
-EV_TTS_VOICE=data/piper/voices/es_ES-sharvard-medium.onnx
-# Opcional: velocidad/tono por usuario (ya en UserPreferences.speechRate)
-EV_SPEECH_RATE=1.0
+EV_PIPER_PATH=data/piper/piper.exe
+EV_PIPER_MODEL=data/piper/voices/es_MX-ald-medium.onnx
 ```
 
-**Alternativa npm (sin binario):**
+**Las voces de Windows** no necesitan descarga. `EV_SPEECH_RATE` es su velocidad, de -10 a 10.
 
-```bash
-npm install piper-tts
-# Usa misma voz .onnx
+```ini
+EV_TTS_PROVIDER=windows-tts
+# EV_TTS_VOICE=Microsoft Sabina Desktop
 ```
 
-**Alternativa cloud rápida (gratis, sin local):**
+Cada perfil puede tener su voz y su velocidad en `config/local.json` (`voice`, `speechRate`). Ahí se escribe el nombre de la voz, no la ruta del archivo.
 
-```bash
-npm install edge-tts
-# En .env: EV_TTS_PROVIDER=edge-tts
-# Usa voces Microsoft Edge, no requiere modelo local
+## 5. Probar
+
+```powershell
+npx tsx scripts/test-vosk.mjs
 ```
 
-**Prueba:**
-
-```ts
-import { PiperTTSProvider } from "./src/providers/tts/piper.js";
-const tts = new PiperTTSProvider();
-const wav = await tts.synthesize("Hola Álex, soy EV.", { voice: "es_ES-sharvard-medium", speed: 1.0 });
-await tts.stop(); // para interrupción "EV, para"
+```powershell
+npx tsx scripts/test-mic-record.mjs
 ```
 
-La pronunciación `Alex→Álex` ya se aplica en `PronunciationDictionary:1` solo a `spokenText`, no a UI/DB (§17).
+El primero comprueba el modelo, la palabra de activación y la voz de respuesta. El segundo graba cuatro segundos del micrófono y muestra lo que entendió.
 
----
+Después abre EV con `Iniciar_EV.bat` y prueba: "Oye EV, soy Alex", "¿qué hora es?" y, mientras contesta algo largo, "EV, para".
 
-## 4) Probar flujo completo de voz (cuando tengas micrófono)
+## Si algo falla
 
-```bash
-npm run dev
-# En otra terminal, con el core corriendo:
-# Habla: "Hola EV" → debe pasar a listening (VoicePipeline state)
-# Habla: "EV, soy Alex" → debe cambiar a Alex y decir "Entendido, Álex..."
-# Habla: "Hola EV, busca información sobre React" → debe responder con definición (no nav)
-# Interrupción: mientras habla, di "EV, para" → debe cortar TTS inmediatamente
-```
-
-Si el flujo completo con mocks ya te funciona, solo cambia `.env` a los providers reales y reinicia:
-
-```bash
-EV_WAKE_PROVIDER=porcupine
-EV_STT_PROVIDER=whisper
-EV_TTS_PROVIDER=piper
-npm run dev
-```
-
-Los factories `src/providers/stt/index.ts:1` y `src/voice/wakeword/index.ts:1` ya eligen real si `EV_*` está seteado, o mock si no.
-
----
-
-## 5) Troubleshooting Windows
-
-- **better-sqlite3 / whisper-node fallan con `node-gyp`:** instala Visual Studio Build Tools (https://visualstudio.microsoft.com/visual-cpp-build-tools/) y marca “Desktop development with C++”. Alternativa: usa `@xenova/transformers` y `edge-tts` que no requieren compilación.
-- **Porcupine “no key”:** asegura `PICOVOICE_ACCESS_KEY` en `.env` y reinicia. Sin clave, el detector cae a mock y verás `[WARN] PORCUPINE_NO_KEY`.
-- **Piper sin voz:** verifica que `es_ES-sharvard-medium.onnx` + `.json` estén ambos en `data/piper/voices/`.
-- **Falsos positivos “EV”:** sube `EV_WAKE_WORD_SENSITIVITY` a `0.7` y usa siempre “Hola EV” (más largo → más confianza). La implementación ya filtra `sevilla` etc. (`src/voice/wakeword/detector.ts:1`).
-- **Permiso micrófono:** Windows → Configuración → Privacidad → Micrófono → permitir a la app/Electron.
-
-¿Dudas? Abre un issue con tu `.env` (sin claves) + `npm test` log.
+| Qué pasa | Qué hacer |
+|---|---|
+| "El motor de voz Vosk no pudo cargar" | Reinstala con `npm install vosk`. Otro programa del PATH puede traer una `libstdc++-6.dll` incompatible; EV antepone la carpeta de Vosk para evitarlo. También puede faltar memoria: el modelo grande necesita unos 3,3 GB libres, así que cierra programas o usa el modelo pequeño |
+| "EV ya está abierto en otra ventana" | Solo puede haber un EV por carpeta de datos. Usa el que ya está abierto |
+| "No pude abrir el micrófono" | Configuración, Sonido, Entrada. Y Privacidad, Micrófono: permite el acceso a las aplicaciones de escritorio |
+| EV se activa cuando nadie lo llamó | Baja `EV_WAKE_WORD_SENSITIVITY`. Con menos de 0.3 exige el saludo completo, "Oye EV" |
+| EV confunde siempre la misma palabra | Agrégala a `config/voice-corrections.json`. Los nombres propios van en `config/voice-corrections.local.json`, que git ignora |
+| Quieres ver qué oyó cada motor | `EV_DEBUG_VOICE=true` en `.env` |

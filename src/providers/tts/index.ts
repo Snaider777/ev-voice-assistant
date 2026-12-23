@@ -9,35 +9,24 @@ import { MockTTSProvider } from "./mock.js";
 import { PiperTTSProvider } from "./piper.js";
 import { WindowsTTSProvider } from "./windows-tts.js";
 
-export function createTTSProvider(config: AppConfig): TextToSpeechProvider {
-  // Fallback encadenado: intenta el provider pedido, luego windows-tts (local), luego mock
-  const winFallback = (): TextToSpeechProvider => {
-    if (process.platform === "win32") {
-      try { return new WindowsTTSProvider(); } catch {}
-    }
-    return new MockTTSProvider();
-  };
-
-  // Lee el provider desde env primero (tiene prioridad sobre config.tts.provider)
-  const envProvider = process.env["EV_TTS_PROVIDER"] ?? config.tts.provider;
-
-  switch (envProvider) {
-    case "mock":
-      return new MockTTSProvider();
-
-    case "piper":
-      try { return new PiperTTSProvider(); } catch { return winFallback(); }
-
-    case "windows-tts":
-      try { return new WindowsTTSProvider("Microsoft Sabina Desktop", Number(process.env.EV_SPEECH_RATE ?? "2")); } catch { return new MockTTSProvider(); }
-
-    default:
-      // Auto / fallback: intentar Piper si está configurado, si no windows-tts (Sabina local)
-      try { return new PiperTTSProvider(); } catch {}
-      if (process.platform === "win32") {
-        try { return new WindowsTTSProvider("Microsoft Sabina Desktop", 2); } catch {}
-      }
-      return new MockTTSProvider();
-  }
+export interface TTSFactoryOptions {
+  platform?: NodeJS.Platform;
+  onWarning?: (message: string) => void;
 }
 
+/** Piper speaks through Windows voices when it is missing or fails. `mock` never makes a sound. */
+export function createTTSProvider(config: AppConfig, options: TTSFactoryOptions = {}): TextToSpeechProvider {
+  const { provider, voice } = config.tts;
+  if (provider === "mock") return new MockTTSProvider();
+
+  const platform = options.platform ?? process.platform;
+  if (platform !== "win32") {
+    options.onWarning?.(`La voz "${provider}" solo funciona en Windows; EV responderá por escrito.`);
+    return new MockTTSProvider();
+  }
+  const envRate = Number(process.env.EV_SPEECH_RATE ?? "2");
+  const windows = new WindowsTTSProvider({ voice: voice === "default" ? undefined : voice, rate: Number.isFinite(envRate) ? envRate : 2 });
+  if (provider === "windows-tts" || provider === "microsoft") return windows;
+  if (provider !== "piper") options.onWarning?.(`El proveedor de voz "${provider}" no está implementado; uso Piper.`);
+  return new PiperTTSProvider({ fallback: windows });
+}

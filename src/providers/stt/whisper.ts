@@ -58,6 +58,14 @@ export function pcm16ToWav(pcm: Uint8Array, sampleRate = 16000, channels = 1): U
   return new Uint8Array(Buffer.concat([header, Buffer.from(pcm.buffer, pcm.byteOffset, pcm.byteLength)]));
 }
 
+function isFile(file: string): boolean {
+  try {
+    return fs.statSync(path.resolve(file)).isFile();
+  } catch {
+    return false;
+  }
+}
+
 export class WhisperServerSTT implements SpeechRecognitionProvider {
   readonly name = "whisper";
   private readonly opts: Required<Omit<WhisperServerOptions, "fetchImpl" | "spawnImpl" | "log">>;
@@ -95,7 +103,7 @@ export class WhisperServerSTT implements SpeechRecognitionProvider {
 
   /** ¿Están los archivos instalados? */
   isInstalled(): boolean {
-    return fs.existsSync(path.resolve(this.opts.serverPath)) && fs.existsSync(path.resolve(this.opts.modelPath));
+    return isFile(this.opts.serverPath) && isFile(this.opts.modelPath);
   }
 
   private async ping(): Promise<boolean> {
@@ -129,16 +137,30 @@ export class WhisperServerSTT implements SpeechRecognitionProvider {
         "-t", String(this.opts.threads),
         "--prompt", this.opts.prompt,
       ];
-      const child = this.spawnImpl(path.resolve(this.opts.serverPath), args, {
-        shell: false,
-        windowsHide: true,
-        stdio: ["ignore", "ignore", "ignore"],
-        cwd: path.dirname(path.resolve(this.opts.serverPath)),
-      });
+      let child: ChildProcess;
+      try {
+        child = this.spawnImpl(path.resolve(this.opts.serverPath), args, {
+          shell: false,
+          windowsHide: true,
+          stdio: ["ignore", "ignore", "ignore"],
+          cwd: path.dirname(path.resolve(this.opts.serverPath)),
+        });
+      } catch (e) {
+        // A file that is not a program fails here, and not with an "error" event
+        this.log(`No pude abrir whisper-server: ${(e as Error).message}`);
+        return false;
+      }
       this.child = child;
-      child.on?.("exit", () => {
+      const ended = () => {
+        if (this.child !== child) return;
         this.ready = false;
         this.child = null;
+      };
+      child.on("exit", ended);
+      // Without a listener, a program that cannot be opened would close EV
+      child.on("error", (e) => {
+        this.log(`No pude abrir whisper-server: ${e.message}`);
+        ended();
       });
       const deadline = Date.now() + this.opts.startupTimeoutMs;
       while (Date.now() < deadline) {
@@ -150,7 +172,7 @@ export class WhisperServerSTT implements SpeechRecognitionProvider {
         if (this.child === null) break; // el proceso murió
         await new Promise((r) => setTimeout(r, 400));
       }
-      this.log("Whisper no respondió a tiempo; se usará solo Vosk.");
+      this.log(this.child ? "Whisper no respondió a tiempo; se usará solo Vosk." : "Whisper se cerró al iniciar; se usará solo Vosk.");
       await this.stop();
       return false;
     })();

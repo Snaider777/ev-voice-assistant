@@ -2,7 +2,8 @@
   "llm": {
     "provider": "mock",
     "model": "mock-model",
-    "baseUrl": null
+    "baseUrl": null,
+    "fallbacks": []
   },
   "stt": {
     "provider": "mock"
@@ -22,6 +23,15 @@
     ],
     "sensitivity": 0.5
   },
+  "voice": {
+    "mediaWithoutWakeWord": true,
+    "followUpMs": 15000,
+    "acknowledgeAfterMs": 6000,
+    "turnTimeoutMs": 240000
+  },
+  "weather": {
+    "defaultPlace": ""
+  },
   "browser": {
     "profileBase": "./data/browser",
     "allowPersonalBrowser": false
@@ -30,7 +40,7 @@
     "defaultMode": "NORMAL"
   },
   "search": {
-    "provider": "mock",
+    "provider": "fetch",
     "apiKey": null
   },
   "memory": {

@@ -3,6 +3,35 @@ import { ChatGPTAdapter } from "../../src/tools/browser/adapters/chatgpt.js";
 import { GeminiAdapter } from "../../src/tools/browser/adapters/gemini.js";
 import type { BraveController } from "../../src/tools/browser/controllers/brave.js";
 import type { BrowserPageLike } from "../../src/tools/browser/controllers/base.js";
+import { FakeEl, fakePage } from "../helpers/fakePage.js";
+
+const ID_URL = (i: number) => `https://chatgpt.com/c/00000000-0000-4000-8000-00000000000${i}`;
+
+/** ChatGPT page with a composer, a send button and a history. */
+function chatPage(opts: { links?: string[] } = {}) {
+  const composer = new FakeEl();
+  const turns: FakeEl[] = [];
+  const sendButton = new FakeEl();
+  sendButton.onClick = () => {
+    turns.push(new FakeEl({}, composer.innerText));
+    composer.innerText = "";
+  };
+  const links = (opts.links ?? []).map((t, i) => new FakeEl({ href: ID_URL(i) }, t));
+  const page = fakePage({
+    url: "https://chatgpt.com/",
+    find: (s) =>
+      s === "#prompt-textarea" ? [composer]
+      : s === "button[data-testid='send-button']" ? [sendButton]
+      : s === "[data-message-author-role='user']" ? turns
+      : s === "a[href*='/c/']" ? links
+      : [],
+  });
+  return Object.assign(page, { composer, turns, sendButton });
+}
+
+function adapterFor(page: unknown) {
+  return new ChatGPTAdapter({ getChatGPTPage: async () => page } as never);
+}
 
 describe("WebAI Adapters (ChatGPT & Gemini)", () => {
   let mockPage: BrowserPageLike;
@@ -48,19 +77,84 @@ describe("WebAI Adapters (ChatGPT & Gemini)", () => {
       expect(mockPage.click).toHaveBeenCalled();
     });
 
-    it("writes prompt into composer", async () => {
-      const adapter = new ChatGPTAdapter(mockEdge);
-      await adapter.writePrompt("alex", "Escribe una función en TypeScript");
-      expect(mockPage.fill).toHaveBeenCalledWith(
-        expect.any(String),
-        "Escribe una función en TypeScript"
-      );
+    it("writes prompt into composer and reads it back", async () => {
+      const page = chatPage();
+      await adapterFor(page).writePrompt("alex", "Escribe una función en TypeScript");
+      expect(page.composer.innerText).toBe("Escribe una función en TypeScript");
     });
 
-    it("sends prompt", async () => {
-      const adapter = new ChatGPTAdapter(mockEdge);
+    it("says so when the page does not keep the text", async () => {
+      const page = chatPage();
+      page.fill.mockResolvedValue(undefined);
+      await expect(adapterFor(page).writePrompt("alex", "hola")).rejects.toThrow(/UI_CALIBRATION_REQUIRED/);
+    });
+
+    it("sends prompt and waits for it to appear in the chat", async () => {
+      const page = chatPage();
+      const adapter = adapterFor(page);
+      await adapter.writePrompt("alex", "hola");
       await adapter.sendPrompt("alex");
-      expect(mockPage.click).toHaveBeenCalled();
+      expect(page.turns.map((t) => t.innerText)).toEqual(["hola"]);
+    });
+
+    it("does not claim a send with an empty box or when the text stays there", async () => {
+      const page = chatPage();
+      const adapter = adapterFor(page);
+      await expect(adapter.sendPrompt("alex")).rejects.toThrow(/EMPTY_PROMPT/);
+      expect(page.sendButton.clicks).toBe(0);
+
+      vi.useFakeTimers();
+      try {
+        page.sendButton.onClick = null;
+        page.composer.innerText = "hola";
+        const failed = expect(adapter.sendPrompt("alex")).rejects.toThrow(/SEND_FAILED/);
+        await vi.runAllTimersAsync();
+        await failed;
+        page.sendButton.onClick = () => void (page.composer.innerText = "");
+        const doubtful = expect(adapter.sendPrompt("alex")).rejects.toThrow(/SEND_NOT_CONFIRMED/);
+        await vi.runAllTimersAsync();
+        await doubtful;
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("search returns only real matches", async () => {
+      const adapter = adapterFor(chatPage({ links: ["Receta de pan", "Declaración de impuestos"] }));
+      expect((await adapter.searchConversations("alex", "impuestos")).map((c) => c.title)).toEqual(["Declaración de impuestos"]);
+      expect(await adapter.searchConversations("alex", "vacaciones")).toEqual([]);
+    });
+
+    it("a short title is not taken as an id, and the page must end in that chat", async () => {
+      const page = chatPage({ links: ["Cafe"] });
+      expect(await adapterFor(page).selectConversation("alex", "Cafe")).toBe(true);
+      expect(page.url()).toBe(ID_URL(0));
+      expect(await adapterFor(page).selectConversation("alex", "Beca")).toBe(false);
+      expect(page.goto).toHaveBeenCalledTimes(1);
+
+      vi.useFakeTimers();
+      page.goto.mockImplementation(async () => void page.setUrl("https://chatgpt.com/")); // deleted chat
+      const gone = adapterFor(page).selectConversation("alex", "Cafe");
+      await vi.runAllTimersAsync();
+      vi.useRealTimers();
+      expect(await gone).toBe(false);
+    });
+
+    it("reads each message once although the page nests them", async () => {
+      const msg = new FakeEl({ "data-message-author-role": "assistant" }, "Hola");
+      const article = new FakeEl({ "data-testid": "conversation-turn-1" }, "Hola", [msg]);
+      const page = fakePage({ find: (s) => (s === "[data-message-author-role]" ? [msg] : s.startsWith("article") ? [article] : []) });
+      const res = await adapterFor(page).readConversation("alex");
+      expect(res.messages).toEqual([{ role: "assistant", text: "Hola" }]);
+    });
+
+    it("thinking: false when the control does not exist, true only when it changed", async () => {
+      expect(await adapterFor(chatPage()).setOption("alex", "thinking", true)).toBe(false);
+      const button = new FakeEl({ "aria-pressed": "false" });
+      button.onClick = () => void (button.attrs["aria-pressed"] = "true");
+      const page = fakePage({ find: (s) => (s === "button[data-testid='composer-think-button']" ? [button] : []) });
+      expect(await adapterFor(page).setOption("alex", "thinking", true)).toBe(true);
+      expect(button.clicks).toBe(1);
     });
 
     it("reads conversation turns and returns structured result", async () => {
@@ -119,11 +213,20 @@ describe("WebAI Adapters (ChatGPT & Gemini)", () => {
       expect(res.message).toContain("/u/2/");
     });
 
-    it("writes prompt and triggers input events", async () => {
-      (mockPage.evaluate as any).mockResolvedValueOnce(true);
-      const adapter = new GeminiAdapter(mockEdge);
+    it("writes prompt in the rich text box", async () => {
+      const box = new FakeEl();
+      const page = fakePage({ find: (s) => (s === "rich-textarea div[contenteditable='true']" ? [box] : []) });
+      const adapter = new GeminiAdapter({ getGeminiPage: async () => page } as never);
       await adapter.writePrompt("alex", "Explica la teoría de la relatividad");
-      expect(mockPage.evaluate).toHaveBeenCalled();
+      expect(box.innerText).toBe("Explica la teoría de la relatividad");
+    });
+
+    it("works without configured accounts and keeps each user's choice", async () => {
+      expect(new GeminiAdapter(mockEdge, []).getActiveAccount("alex").accountIndex).toBe(0);
+      const adapter = new GeminiAdapter(mockEdge, twoAccounts);
+      await adapter.open("sam", { account: "segunda" });
+      expect(adapter.getActiveAccount("sam").accountIndex).toBe(1);
+      expect(adapter.getActiveAccount("alex").accountIndex).toBe(2);
     });
 
     it("reads conversation turns and returns messages", async () => {

@@ -1,6 +1,7 @@
 import { createFakeSpawn } from "../helpers/fakeSpawn.js";
-import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { Assistant } from "../../src/core/assistant/index.js";
 import { UserRegistry } from "../../src/core/users/registry.js";
@@ -24,10 +25,10 @@ describe("11.6 Integración en Assistant — FASE 11 Intents y Flujos", () => {
   let sessions: SessionManager;
   let tools: ToolRegistry;
   let allowlist: Allowlist;
-  const testDir = path.resolve("./data/test_phase11");
+  let testDir: string;
 
   beforeEach(async () => {
-    await fs.promises.mkdir(testDir, { recursive: true });
+    testDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), "ev-phase11-"));
 
     const config = loadConfig();
     const logger = createLogger({ debugEnabled: false, prefix: "test" });
@@ -39,7 +40,7 @@ describe("11.6 Integración en Assistant — FASE 11 Intents y Flujos", () => {
     sessions.switchUser("alex");
 
     const pronunciation = new PronunciationDictionary();
-    const memory = new MemoryStore({ basePath: "./data/memory" });
+    const memory = new MemoryStore({ basePath: path.join(testDir, "memory") });
     tools = new ToolRegistry();
     const permissions = new PermissionManager();
     const llm = new MockLLMProvider();
@@ -49,7 +50,9 @@ describe("11.6 Integración en Assistant — FASE 11 Intents y Flujos", () => {
       allowedRoots: [testDir, path.resolve(".")],
     });
 
-    const fsTools = createFilesystemTools(allowlist);
+    // Stands for the Recycle Bin: the real one is never used in tests
+    const recycleBin = { trash: async (p: string) => (await fs.promises.unlink(p), { ok: true as const }) };
+    const fsTools = createFilesystemTools(allowlist, { recycleBin });
     for (const t of Object.values(fsTools)) tools.register(t as never);
 
     const gitTools = createGitTools(allowlist);
@@ -115,13 +118,14 @@ describe("11.6 Integración en Assistant — FASE 11 Intents y Flujos", () => {
 
       // Primer llamado: el asistente solicita confirmación porque es HIGH
       const response = await assistant.handleText(`EV, elimina el archivo ${targetFile}`);
-      expect(response.text).toContain("¿Estás seguro de que deseas eliminar permanentemente");
+      expect(response.text).toMatch(/confidencial\.txt.+Papelera\. ¿Lo borro\?/);
+      expect(assistant.getPendingConfirmation("alex")?.message).toBe(response.text);
       expect(response.usedTool).toBe("delete_file");
       expect(fs.existsSync(targetFile)).toBe(true);
 
       // Segundo llamado: el usuario responde 'sí' y se ejecuta la acción
       const confirmResponse = await assistant.handleText("Sí, confirma");
-      expect(confirmResponse.text).toContain("He eliminado permanentemente");
+      expect(confirmResponse.text).toMatch(/Papelera/);
       expect(fs.existsSync(targetFile)).toBe(false);
     });
   });

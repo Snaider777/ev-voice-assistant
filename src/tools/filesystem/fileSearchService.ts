@@ -51,6 +51,8 @@ const DEFAULT_MAX_RESULTS = 10;
 const MAX_RESULTS_CAP = 50;
 const INDEX_CANDIDATES = 50;
 const WALKER_CANDIDATES_PER_DIR = 40;
+/** Date windows are applied afterwards, so more candidates are needed. */
+const WALKER_CANDIDATES_WITH_DATES = 1000;
 /** Ranked results below this are noise. */
 const MIN_RANK_SCORE = 0.35;
 
@@ -71,7 +73,7 @@ export class SmartFileSearch {
   }
 
   async search(input: SmartSearchInput): Promise<SmartSearchOutput> {
-    const parsedRaw = parseFileQuery(input.query);
+    const parsedRaw = parseFileQuery(input.query, { foldersOnly: input.foldersOnly });
     const scope = this.resolveScope(input.dir, parsedRaw);
     const parsed: ParsedFileQuery = {
       ...parsedRaw,
@@ -79,13 +81,29 @@ export class SmartFileSearch {
       ...(scope.folderHint && !parsedRaw.folderHint ? { folderHint: scope.folderHint } : {}),
     };
     const limit = Math.min(MAX_RESULTS_CAP, Math.max(1, input.maxResults ?? DEFAULT_MAX_RESULTS));
+
+    const found = await this.find(parsed, scope, limit, input);
+    if (found.results.length > 0 || !parsed.typeWords || parsed.wantsFolder) return { ...found, parsed };
+
+    // "código postal": the word was not a file type but part of the name.
+    const { typeWords, ...rest } = parsed;
+    const byName: ParsedFileQuery = { ...rest, terms: [...new Set([...parsed.terms, ...typeWords])], extensions: [] };
+    const retry = await this.find(byName, scope, limit, input);
+    const results = retry.results.filter((r) => typeWords.every((w) => normalizeString(r.name).includes(w)));
+    return results.length > 0 ? { ...retry, results, parsed: byName } : { ...found, parsed };
+  }
+
+  private async find(
+    parsed: ParsedFileQuery,
+    scope: SearchScope,
+    limit: number,
+    input: SmartSearchInput,
+  ): Promise<Omit<SmartSearchOutput, "parsed">> {
     const foldersOnly = input.foldersOnly === true;
+    const hasName = parsed.terms.length > 0 || parsed.extensions.length > 0;
+    if (!hasName && !parsed.recent && !parsed.since) return { results: [], source: "walk", scope: scope.dirs };
 
-    if (parsed.terms.length === 0 && parsed.extensions.length === 0) {
-      return { parsed, results: [], source: "walk", scope: scope.dirs };
-    }
-
-    if (this.index && scope.indexScope) {
+    if (hasName && this.index && scope.indexScope) {
       const rows = await this.index.search({
         terms: parsed.terms,
         extensions: parsed.extensions,
@@ -94,12 +112,12 @@ export class SmartFileSearch {
       });
       if (rows) {
         const ranked = this.rankAllowed(rows, parsed, limit, foldersOnly);
-        if (ranked.length > 0) return { parsed, results: ranked, source: "index", scope: [scope.indexScope] };
+        if (ranked.length > 0) return { results: ranked, source: "index", scope: [scope.indexScope] };
       }
     }
 
     const walked = await this.walk(parsed, scope.dirs, input.recursive ?? true);
-    return { parsed, results: this.rankAllowed(walked, parsed, limit, foldersOnly), source: "walk", scope: scope.dirs };
+    return { results: this.rankAllowed(walked, parsed, limit, foldersOnly), source: "walk", scope: scope.dirs };
   }
 
   /**
@@ -115,8 +133,8 @@ export class SmartFileSearch {
       : path.isAbsolute(trimmed)
         ? trimmed
         : path.resolve(this.folders.projectRoot, trimmed);
-    if (!candidate || !isDirectory(candidate)) return undefined;
-    return this.allowlist.isPathAllowed(candidate, "list") ? candidate : undefined;
+    // Checked before touching the disk: the path may be on another computer.
+    return candidate && this.allowlist.isPathAllowed(candidate, "list") && isDirectory(candidate) ? candidate : undefined;
   }
 
   private resolveScope(dir: string | undefined, parsed: ParsedFileQuery): SearchScope {
@@ -147,8 +165,9 @@ export class SmartFileSearch {
       try {
         const hits = await this.walker.search(query, dir, {
           recursive,
-          maxResults: WALKER_CANDIDATES_PER_DIR,
+          maxResults: parsed.since ? WALKER_CANDIDATES_WITH_DATES : WALKER_CANDIDATES_PER_DIR,
           extensions: parsed.extensions,
+          anyFile: parsed.recent === true || parsed.since !== undefined,
         });
         for (const hit of hits) {
           found.push({ name: hit.name, fullPath: hit.fullPath, isDirectory: hit.isDirectory, modifiedAt: hit.modifiedAt, size: hit.size });
@@ -168,6 +187,8 @@ export class SmartFileSearch {
   ): RankedFile<RankableFile>[] {
     const filtered = candidates.filter((c) => {
       if (foldersOnly && !c.isDirectory) return false;
+      if (parsed.since && !(c.modifiedAt && c.modifiedAt >= parsed.since)) return false;
+      if (parsed.until && !(c.modifiedAt && c.modifiedAt < parsed.until)) return false;
       if (parsed.extensions.length > 0 && !parsed.wantsFolder) {
         if (c.isDirectory || !parsed.extensions.includes(path.extname(c.name).toLowerCase())) return false;
       }

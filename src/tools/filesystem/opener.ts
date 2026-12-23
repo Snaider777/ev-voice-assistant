@@ -19,10 +19,47 @@ export const EXECUTABLE_EXTENSIONS: ReadonlySet<string> = new Set([
   ".exe", ".com", ".bat", ".cmd", ".ps1", ".psm1", ".psd1", ".vbs", ".vbe", ".js", ".jse", ".wsf", ".wsh",
   ".msi", ".msp", ".mst", ".scr", ".hta", ".reg", ".lnk", ".pif", ".cpl", ".msc", ".jar", ".inf", ".scf",
   ".sct", ".application", ".appref-ms", ".gadget", ".settingcontent-ms", ".library-ms", ".url",
+  // Interpreters
+  ".py", ".pyw", ".pyz", ".pyc", ".sh", ".bash", ".zsh", ".rb", ".pl", ".php", ".lua", ".tcl", ".r", ".mjs", ".cjs",
+  ".ahk", ".au3", ".ps1xml", ".psc1", ".ws", ".sed", ".bin", ".run", ".csx", ".fsx",
+  // Installers, help files, remote sessions and disk images
+  ".msix", ".msixbundle", ".appx", ".appxbundle", ".appinstaller", ".jnlp", ".chm", ".hlp", ".rdp", ".diagcab", ".search-ms",
+  ".iso", ".img", ".vhd", ".vhdx", ".xll", ".wll",
+  // Office files with macros
+  ".docm", ".dotm", ".xlsm", ".xltm", ".xlam", ".xlsb", ".pptm", ".potm", ".ppam", ".ppsm", ".sldm", ".accdb", ".accde", ".mdb", ".mde",
 ]);
 
+/** Types open_file may hand to their default app. Anything else is refused: an unknown type may have an interpreter behind it. */
+export const OPENABLE_EXTENSIONS: ReadonlySet<string> = new Set([
+  // Documents
+  ".pdf", ".docx", ".doc", ".dotx", ".xlsx", ".xls", ".xltx", ".csv", ".tsv", ".pptx", ".ppt", ".ppsx", ".pps", ".potx", ".odt", ".ods",
+  ".odp", ".rtf", ".txt", ".md", ".log", ".tex", ".epub", ".mobi", ".azw3", ".djvu", ".xps", ".one", ".pages", ".numbers", ".key",
+  // Images and design
+  ".png", ".jpg", ".jpeg", ".jfif", ".webp", ".gif", ".bmp", ".tif", ".tiff", ".heic", ".heif", ".avif", ".ico", ".svg", ".raw", ".cr2", ".nef",
+  ".dng", ".psd", ".ai", ".eps", ".xcf", ".kra", ".fig", ".sketch", ".drawio", ".vsdx",
+  // Audio and video
+  ".mp3", ".wav", ".m4a", ".flac", ".ogg", ".opus", ".aac", ".wma", ".mid", ".midi", ".m3u", ".m3u8", ".mp4", ".mkv", ".mov", ".avi", ".webm", ".wmv",
+  ".m4v", ".mpg", ".mpeg", ".3gp", ".flv", ".srt", ".vtt",
+  // Compressed files, mail, calendar, maps
+  ".zip", ".rar", ".7z", ".tar", ".gz", ".eml", ".msg", ".ics", ".vcf", ".kml", ".kmz", ".gpx",
+  // Data and source files that Windows opens in an editor or the browser
+  ".json", ".xml", ".yaml", ".yml", ".toml", ".ini", ".html", ".htm", ".css", ".ts", ".tsx", ".jsx", ".sql", ".java", ".kt", ".c", ".h", ".cpp", ".hpp", ".cs",
+  ".go", ".rs", ".swift", ".dart", ".vue", ".ipynb",
+  // CAD, 3D and study tools
+  ".dwg", ".dxf", ".stl", ".obj", ".step", ".stp", ".skp", ".ggb", ".apkg",
+]);
+
+/** Extension as Windows sees it: trailing dots and spaces do not count. */
+function effectiveExtension(target: string): string {
+  return path.extname(target.replace(/[. ]+$/, "")).toLowerCase();
+}
+
 export function isExecutablePath(target: string): boolean {
-  return EXECUTABLE_EXTENSIONS.has(path.extname(target).toLowerCase());
+  return EXECUTABLE_EXTENSIONS.has(effectiveExtension(target));
+}
+
+export function isOpenablePath(target: string): boolean {
+  return OPENABLE_EXTENSIONS.has(effectiveExtension(target));
 }
 
 /** Rejects anything that is not a plain absolute path safe to quote. */
@@ -42,9 +79,10 @@ export function buildExplorerArgs(target: string, mode: OpenMode): string[] {
 
 /**
  * Launch the OS file manager / default handler detached. Returns once spawned
- * (does not wait for the app). Throws only on invalid input or synchronous spawn failure.
+ * (does not wait for the app). Returns false if the process could not be started: Node leaves
+ * `pid` undefined in that case.
  */
-export function launchWithShell(target: string, mode: OpenMode = "open", platform: NodeJS.Platform = process.platform): void {
+export function launchWithShell(target: string, mode: OpenMode = "open", platform: NodeJS.Platform = process.platform): boolean {
   assertSafeShellTarget(target);
 
   if (platform === "win32") {
@@ -56,7 +94,7 @@ export function launchWithShell(target: string, mode: OpenMode = "open", platfor
     });
     child.on("error", () => undefined);
     child.unref();
-    return;
+    return child.pid !== undefined;
   }
 
   const command = platform === "darwin" ? "open" : "xdg-open";
@@ -65,4 +103,5 @@ export function launchWithShell(target: string, mode: OpenMode = "open", platfor
   const child = spawn(command, args, { detached: true, stdio: "ignore", shell: false });
   child.on("error", () => undefined);
   child.unref();
+  return child.pid !== undefined;
 }

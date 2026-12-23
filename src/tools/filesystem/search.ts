@@ -41,9 +41,15 @@ const IGNORED_DIRS = new Set([
 /** Score given to extension-only matches (no name terms), above the default minScore. */
 const EXTENSION_ONLY_SCORE = 0.5;
 
-const DOCUMENT_EXTS = new Set([".docx", ".doc", ".xlsx", ".xls", ".pdf", ".txt", ".csv", ".md", ".pptx", ".odt"]);
+/** Folders Windows keeps for itself; they are not part of what the user sees. */
+const SYSTEM_DIRS = new Set(["$recycle.bin", "system volume information"]);
+
+/** Files examined at the same time in a folder summary. */
+const STAT_BATCH = 64;
+
+const DOCUMENT_EXTS = new Set([".docx", ".doc", ".xlsx", ".xls", ".pdf", ".txt", ".csv", ".md", ".pptx", ".ppt", ".odt", ".rtf"]);
 const CODE_EXTS = new Set([".ts", ".js", ".json", ".py", ".html", ".css", ".java", ".c", ".cpp", ".rs", ".go", ".sql"]);
-const MEDIA_EXTS = new Set([".png", ".jpg", ".jpeg", ".mp3", ".mp4", ".wav", ".gif", ".webp", ".svg"]);
+const MEDIA_EXTS = new Set([".png", ".jpg", ".jpeg", ".mp3", ".mp4", ".wav", ".gif", ".webp", ".svg", ".heic", ".avi", ".mkv", ".mov", ".webm", ".m4a", ".ogg", ".flac"]);
 
 export class FileSearchEngine {
   constructor(private allowlist?: Allowlist) {}
@@ -61,12 +67,16 @@ export class FileSearchEngine {
       minScore?: number;
       /** With an empty query, list files having one of these extensions (".pdf"). */
       extensions?: string[];
+      /** With an empty query and no extensions, list every file ("lo último que descargué"). */
+      anyFile?: boolean;
     } = {}
   ): Promise<FileSearchResult[]> {
-    const { maxResults = 10, recursive = true, maxDepth = 4, minScore = 0.45, extensions = [] } = options;
+    const { maxResults = 10, recursive = true, maxDepth = 4, minScore = 0.45, extensions = [], anyFile = false } = options;
     const extensionFilter = new Set(extensions.map((e) => e.toLowerCase()));
-    const extensionOnly = normalizeString(query).length === 0 && extensionFilter.size > 0;
+    const emptyQuery = normalizeString(query).length === 0;
+    const extensionOnly = emptyQuery && extensionFilter.size > 0;
     const scoreEntry = (name: string, isDir: boolean): number => {
+      if (emptyQuery && !extensionOnly) return anyFile && !isDir ? EXTENSION_ONLY_SCORE : 0;
       if (!extensionOnly) return fuzzyScore(query, name);
       return !isDir && extensionFilter.has(path.extname(name).toLowerCase()) ? EXTENSION_ONLY_SCORE : 0;
     };
@@ -155,45 +165,45 @@ export class FileSearchEngine {
       throw new Error(`DIRECTORIO_NO_EXISTE: El directorio ${resolved} no existe.`);
     }
 
-    const entries = await fs.promises.readdir(resolved, { withFileTypes: true });
+    const visible = (await fs.promises.readdir(resolved, { withFileTypes: true })).filter(
+      (e) => !SYSTEM_DIRS.has(e.name.toLowerCase()) && !e.name.startsWith("~$") && !e.name.startsWith(".")
+    );
     const documents: string[] = [];
     const code: string[] = [];
     const media: string[] = [];
     const folders: string[] = [];
     const other: string[] = [];
-    const statsList: Array<{ name: string; mtime: Date }> = [];
+    const items: Array<{ name: string; isDirectory: boolean; mtime: number }> = [];
 
-    for (const entry of entries.slice(0, maxItems)) {
-      const lower = entry.name.toLowerCase();
-      if (IGNORED_DIRS.has(lower)) continue;
-      if (entry.name.startsWith("~$") || entry.name.startsWith(".")) continue;
-
-      if (entry.isDirectory()) {
-        folders.push(entry.name);
-      } else {
-        const ext = path.extname(lower);
-        if (DOCUMENT_EXTS.has(ext)) {
-          documents.push(entry.name);
-        } else if (CODE_EXTS.has(ext)) {
-          code.push(entry.name);
-        } else if (MEDIA_EXTS.has(ext)) {
-          media.push(entry.name);
-        } else {
-          other.push(entry.name);
-        }
-
+    // Every entry is counted; maxItems only trims the returned lists.
+    for (let i = 0; i < visible.length; i += STAT_BATCH) {
+      const batch = visible.slice(i, i + STAT_BATCH).map(async (entry) => {
         try {
-          const st = fs.statSync(path.join(resolved, entry.name));
-          statsList.push({ name: entry.name, mtime: st.mtime });
+          const st = await fs.promises.stat(path.join(resolved, entry.name));
+          return { name: entry.name, isDirectory: st.isDirectory(), mtime: st.mtimeMs };
         } catch {
-          // Ignore stat fail
+          return { name: entry.name, isDirectory: entry.isDirectory(), mtime: 0 };
         }
-      }
+      });
+      items.push(...(await Promise.all(batch)));
     }
 
-    // Ordenar los más recientes
-    statsList.sort((a, b) => b.mtime.getTime() - a.mtime.getTime());
-    const recentFiles = statsList.slice(0, 5).map(s => s.name);
+    // Los más recientes primero
+    items.sort((a, b) => b.mtime - a.mtime);
+    for (const item of items) {
+      const ext = path.extname(item.name).toLowerCase();
+      const group = item.isDirectory
+        ? folders
+        : DOCUMENT_EXTS.has(ext)
+          ? documents
+          : CODE_EXTS.has(ext)
+            ? code
+            : MEDIA_EXTS.has(ext)
+              ? media
+              : other;
+      group.push(item.name);
+    }
+    const recentFiles = items.filter((i) => !i.isDirectory && i.mtime > 0).slice(0, 5).map((i) => i.name);
 
     // Construir resumen natural para voz
     const totalFiles = documents.length + code.length + media.length + other.length;
@@ -209,7 +219,7 @@ export class FileSearchEngine {
 
     let speechSummary = `En la carpeta ${baseName} encontré `;
     if (parts.length === 0) {
-      speechSummary += `que está vacía.`;
+      speechSummary = `La carpeta ${baseName} está vacía.`;
     } else {
       speechSummary += `${parts.join(", ")}. `;
       if (recentFiles.length > 0) {
@@ -223,11 +233,11 @@ export class FileSearchEngine {
       dir: resolved,
       totalFiles,
       totalFolders,
-      documents,
-      code,
-      media,
-      folders,
-      other,
+      documents: documents.slice(0, maxItems),
+      code: code.slice(0, maxItems),
+      media: media.slice(0, maxItems),
+      folders: folders.slice(0, maxItems),
+      other: other.slice(0, maxItems),
       recentFiles,
       speechSummary,
     };

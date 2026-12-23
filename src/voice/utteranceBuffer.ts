@@ -54,9 +54,12 @@ export class UtteranceBuffer {
     return out;
   }
 
+  /** También olvida el pre-roll: tras hablar EV contiene su propia voz. */
   reset(): void {
     this.active = false;
     this.chunks = [];
     this.bytes = 0;
+    this.preRoll = [];
+    this.preRollBytes = 0;
   }
 }

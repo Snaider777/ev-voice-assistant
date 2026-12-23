@@ -22,6 +22,20 @@ export interface ParsedFileQuery {
   wantsFolder: boolean;
   /** Non-alias folder name mentioned as "en la carpeta X" (ranking hint only). */
   folderHint?: string;
+  /** "el último", "el más reciente": newest first. */
+  recent?: boolean;
+  /** Modification window ("ayer", "esta semana"): since inclusive, until exclusive. */
+  since?: Date;
+  until?: Date;
+  /** Words read as a file type ("código"). If the type finds nothing they are retried as part of the name. */
+  typeWords?: string[];
+}
+
+export interface ParseFileQueryOptions {
+  /** The caller only wants folders, so words like "fotos" or "scripts" are names, not file types. */
+  foldersOnly?: boolean;
+  /** Injected clock for tests. */
+  now?: Date;
 }
 
 const CODE_EXTENSIONS = [".ts", ".js", ".py", ".java"];
@@ -33,12 +47,17 @@ const TYPE_PHRASES: ReadonlyArray<{ pattern: RegExp; extensions: string[] }> = [
   { pattern: /\bpresentacion(?:es)?(?: de power ?point)?\b/g, extensions: [".pptx", ".ppt"] },
   { pattern: /\b(?:archivos?|documentos?|notas?) de texto\b|\btexto plano\b/g, extensions: [".txt", ".md"] },
   { pattern: /\b(?:archivos? de codigo|codigo fuente|scripts?)\b/g, extensions: CODE_EXTENSIONS },
+  // Languages are also topics ("mi curso de java"): they are a type only next to "archivos".
+  ...["java", "sql", "html", "css"].map((ext) => ({
+    pattern: new RegExp(String.raw`\b(?:archivos?|ficheros?)\s+(?:(?:de\s+)?tipo\s+|con\s+extension\s+|de\s+|en\s+)?${ext}\b`, "g"),
+    extensions: [`.${ext}`],
+  })),
   { pattern: /\bword\b/g, extensions: [".docx", ".doc"] },
   { pattern: /\bexcel\b/g, extensions: [".xlsx", ".xls", ".csv"] },
   { pattern: /\bpower ?point\b/g, extensions: [".pptx", ".ppt"] },
-  { pattern: /\b(?:imagen(?:es)?|fotos?|fotografias?)\b/g, extensions: [".png", ".jpg", ".jpeg", ".webp"] },
-  { pattern: /\b(?:videos?|peliculas?)\b/g, extensions: [".mp4", ".mkv", ".mov"] },
-  { pattern: /\b(?:audios?|canciones|cancion|musica)\b/g, extensions: [".mp3", ".wav", ".m4a"] },
+  { pattern: /\b(?:imagen(?:es)?|fotos?|fotografias?)\b/g, extensions: [".png", ".jpg", ".jpeg", ".webp", ".heic", ".gif"] },
+  { pattern: /\b(?:videos?|peliculas?)\b/g, extensions: [".mp4", ".mkv", ".mov", ".avi", ".webm"] },
+  { pattern: /\b(?:audios?|canciones|cancion|musica)\b/g, extensions: [".mp3", ".wav", ".m4a", ".ogg", ".flac"] },
   { pattern: /\btexto\b/g, extensions: [".txt", ".md"] },
   { pattern: /\bcodigo\b/g, extensions: CODE_EXTENSIONS },
 ];
@@ -46,9 +65,38 @@ const TYPE_PHRASES: ReadonlyArray<{ pattern: RegExp; extensions: string[] }> = [
 /** Bare tokens that are themselves an extension ("segundo parcial pdf"). */
 const KNOWN_EXTENSIONS = new Set([
   "pdf", "docx", "doc", "xlsx", "xls", "csv", "pptx", "ppt", "txt", "md", "rtf", "odt",
-  "mp3", "wav", "m4a", "mp4", "mkv", "mov", "avi", "png", "jpg", "jpeg", "webp", "gif",
+  "mp3", "wav", "m4a", "ogg", "flac", "mp4", "mkv", "mov", "avi", "webm", "png", "jpg", "jpeg", "webp", "gif", "heic",
   "zip", "rar", "json", "ts", "js", "py", "java", "html", "css", "sql",
 ]);
+
+/** Extensions that are also common words, so a bare mention is part of the name. */
+const TOPIC_EXTENSIONS = new Set(["java", "sql", "html", "css"]);
+
+/** Spoken dates → modification window. Order matters: longer phrases first. */
+const DATE_PHRASES: ReadonlyArray<{ pattern: RegExp; window: (today: Date) => { since: Date; until?: Date } }> = [
+  { pattern: /\b(?:de\s+)?(?:anteayer|antier|antes de ayer)\b/, window: (t) => ({ since: addDays(t, -2), until: addDays(t, -1) }) },
+  { pattern: /\b(?:de\s+)?ayer\b/, window: (t) => ({ since: addDays(t, -1), until: t }) },
+  { pattern: /\b(?:de\s+)?hoy\b/, window: (t) => ({ since: t }) },
+  { pattern: /\b(?:de\s+)?esta semana\b/, window: (t) => ({ since: monday(t) }) },
+  { pattern: /\b(?:de\s+)?la semana pasada\b/, window: (t) => ({ since: addDays(monday(t), -7), until: monday(t) }) },
+  { pattern: /\b(?:de\s+)?este mes\b/, window: (t) => ({ since: new Date(t.getFullYear(), t.getMonth(), 1) }) },
+  {
+    pattern: /\b(?:del?\s+)?(?:el\s+)?mes pasado\b/,
+    window: (t) => ({ since: new Date(t.getFullYear(), t.getMonth() - 1, 1), until: new Date(t.getFullYear(), t.getMonth(), 1) }),
+  },
+];
+
+const RECENT_PHRASE = /\b(?:ultim[oa]s?|mas recientes?|recientes?|mas nuev[oa]s?)\b/g;
+const DOWNLOADED_PHRASE = /\b(?:que\s+(?:me\s+)?(?:descargue|baje|descargamos|bajamos)|descargad[oa]s?|bajad[oa]s?)\b/g;
+const EDITED_PHRASE = /\bque\s+(?:guarde|cree|hice|modifique|edite|abri|escribi)\b/g;
+
+function addDays(day: Date, days: number): Date {
+  return new Date(day.getFullYear(), day.getMonth(), day.getDate() + days);
+}
+
+function monday(day: Date): Date {
+  return addDays(day, -((day.getDay() + 6) % 7));
+}
 
 const FOLDER_WORDS: Record<string, FolderAlias> = {
   descarga: "descargas",
@@ -78,7 +126,7 @@ const FOLDER_PHRASE = new RegExp(
 );
 
 /** "en la carpeta tareas" (non-alias folder name) → folderHint. */
-const FOLDER_HINT_PHRASE = /\ben\s+la\s+carpeta\s+(?:de\s+|llamada\s+)?([\p{L}\p{N}][\p{L}\p{N}._-]*)/u;
+const FOLDER_HINT_PHRASE = /\b(?:en|dentro\s+de|de)\s+la\s+carpeta\s+(?:de\s+|llamada\s+)?([\p{L}\p{N}][\p{L}\p{N}._-]*)/u;
 
 /** Multi-word fillers removed before tokenizing. */
 const FILLER_PHRASES: readonly RegExp[] = [
@@ -145,23 +193,54 @@ function extractFolderHint(text: string): { rest: string; hint?: string } {
   return { rest: text.replace(match[0], " "), hint: match[1] };
 }
 
-function extractTypePhrases(text: string, extensions: string[]): string {
+function extractDates(text: string, now: Date): { rest: string; recent: boolean; downloaded: boolean; since?: Date; until?: Date } {
+  const today = addDays(now, 0);
+  let rest = text;
+  let range: { since: Date; until?: Date } | undefined;
+  for (const { pattern, window } of DATE_PHRASES) {
+    if (!pattern.test(rest)) continue;
+    rest = rest.replace(pattern, " ");
+    range = window(today);
+    break;
+  }
+  const take = (pattern: RegExp): boolean => {
+    const before = rest;
+    rest = rest.replace(pattern, " ");
+    return rest !== before;
+  };
+  const recent = take(RECENT_PHRASE);
+  const downloaded = take(DOWNLOADED_PHRASE);
+  take(EDITED_PHRASE);
+  return { rest, recent, downloaded, ...range };
+}
+
+/** "abre la carpeta scripts" asks for a folder; "las fotos de la carpeta viaje" does not. */
+function startsWithFolder(text: string): boolean {
+  for (const token of text.split(/\s+/).filter(Boolean)) {
+    if (/^carpetas?$/.test(token)) return true;
+    if (!STOPWORDS.has(token)) return false;
+  }
+  return false;
+}
+
+function extractTypePhrases(text: string, extensions: string[], typeWords: string[]): string {
   let rest = text;
   for (const { pattern, extensions: exts } of TYPE_PHRASES) {
-    rest = rest.replace(pattern, () => {
+    rest = rest.replace(pattern, (match) => {
       addUnique(extensions, exts);
+      addUnique(typeWords, match.split(/\s+/).filter((w) => !STOPWORDS.has(w)));
       return " ";
     });
   }
   return rest;
 }
 
-function tokenize(text: string, extensions: string[]): string[] {
+function tokenize(text: string, extensions: string[], namesOnly: boolean): string[] {
   const terms: string[] = [];
   for (const raw of text.split(/[\s_-]+/)) {
     const token = raw.replace(/^\.+|\.+$/g, "");
     if (!token || STOPWORDS.has(token)) continue;
-    if (KNOWN_EXTENSIONS.has(token)) {
+    if (!namesOnly && KNOWN_EXTENSIONS.has(token) && !TOPIC_EXTENSIONS.has(token)) {
       addUnique(extensions, [`.${token}`]);
       continue;
     }
@@ -175,29 +254,38 @@ function tokenize(text: string, extensions: string[]): string[] {
  * Parse a spoken (or already clean) file query.
  * Accent- and case-insensitive; never throws.
  */
-export function parseFileQuery(spoken: string): ParsedFileQuery {
+export function parseFileQuery(spoken: string, options: ParseFileQueryOptions = {}): ParsedFileQuery {
   const extensions: string[] = [];
+  const typeWords: string[] = [];
   let text = normalizeString(spoken ?? "");
   text = text.replace(/^(?:hola\s+|oye\s+|hey\s+)?ev\b[\s,:]*/, " ");
   text = stripPunctuation(text);
+  // A single "nombre.ext" is a literal file name: "foto.png" or "ayer.mp3" are not types or dates.
+  const isFileName = /^\s*\S+\.[a-z][a-z0-9]{0,7}\s*$/.test(text);
   text = extractExplicitExtensions(text, extensions);
 
+  const dates = isFileName ? { rest: text, recent: false, downloaded: false } : extractDates(text, options.now ?? new Date());
+  text = dates.rest;
   const folder = extractFolderAlias(text);
   text = folder.rest;
-  const hint = extractFolderHint(text);
+  for (const filler of FILLER_PHRASES) text = text.replace(filler, " ");
+  const wantsFolder = options.foldersOnly === true || startsWithFolder(text);
+  const hint = wantsFolder ? { rest: text } : extractFolderHint(text);
   text = hint.rest;
 
-  for (const filler of FILLER_PHRASES) text = text.replace(filler, " ");
-  text = extractTypePhrases(text, extensions);
-
-  const wantsFolder = /\bcarpetas?\b/.test(text);
-  const terms = tokenize(text, extensions);
+  if (!wantsFolder && !isFileName) text = extractTypePhrases(text, extensions, typeWords);
+  const terms = tokenize(text, extensions, wantsFolder);
+  const folderAlias = folder.alias ?? (dates.downloaded ? "descargas" : undefined);
 
   return {
     terms,
     extensions,
-    ...(folder.alias ? { folderAlias: folder.alias } : {}),
+    ...(folderAlias ? { folderAlias } : {}),
     wantsFolder,
-    ...(hint.hint ? { folderHint: hint.hint } : {}),
+    ...("hint" in hint && hint.hint ? { folderHint: hint.hint } : {}),
+    ...(dates.recent ? { recent: true } : {}),
+    ...("since" in dates && dates.since ? { since: dates.since } : {}),
+    ...("until" in dates && dates.until ? { until: dates.until } : {}),
+    ...(typeWords.length > 0 ? { typeWords } : {}),
   };
 }

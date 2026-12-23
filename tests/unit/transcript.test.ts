@@ -25,7 +25,8 @@ describe("normalizeTranscript", () => {
     expect(normalizeTranscript("Escriba en ChatGPT, explícame Docker.", [])).toBe("escribe en ChatGPT: explícame Docker");
   });
   it("corrige nombres de apps y wake word de Vosk", () => {
-    expect(normalizeTranscript("y vi abre chat g p t", [])).toBe("oye EV abre ChatGPT");
+    expect(normalizeTranscript("oye y vi abre chat g p t", [])).toBe("oye EV abre ChatGPT");
+    expect(normalizeTranscript("y vi la película anoche", [])).toBe("y vi la película anoche");
     expect(normalizeTranscript("abre géminis", [])).toBe("abre Gemini");
   });
   it("aplica correcciones del archivo del usuario", () => {
@@ -41,6 +42,22 @@ describe("normalizeTranscript", () => {
     expect(both.length).toBe(user.length + 1);
     expect(normalizeTranscript("soy a lex abre Gemini", both)).toBe("soy Alex abre Gemini");
     fs.rmSync(dir, { recursive: true, force: true });
+  });
+  it("lee correcciones guardadas como UTF-8 con BOM", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ev-corr-"));
+    const file = path.join(dir, "bom.json");
+    fs.writeFileSync(file, "\uFEFF" + JSON.stringify({ correcciones: [{ de: "x", a: "y" }] }));
+    expect(loadUserCorrections(file)).toHaveLength(1);
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  it.each(["Escribe a Sam que ponga la mesa", "Recuérdame que no abra la puerta", "Dile que Alex busque las llaves", "Avísame cuando abra el banco", "Quién ganó el premio Emmy", "Lee el horóscopo de Géminis"])(
+    "no cambia lo que se dicta ni palabras correctas: '%s'",
+    (t) => expect(normalizeTranscript(t, [])).toBe(t),
+  );
+  it("sigue entendiendo las órdenes de usted", () => {
+    expect(normalizeTranscript("Oye EV, abra Spotify y ponga música.", [])).toBe("Oye EV, abre Spotify y pon música");
+    expect(normalizeTranscript("Quiero que me ponga música", [])).toBe("Quiero que me pon música");
+    expect(normalizeTranscript("Escriba en géminis, hola", [])).toBe("escribe en Gemini: hola");
   });
   it("ignora entradas inválidas del archivo de correcciones", () => {
     expect(loadUserCorrections(path.resolve("config/no-existe.json"))).toEqual([]);
@@ -89,6 +106,26 @@ describe("Whisper: alucinaciones y fusión con Vosk", () => {
     expect(mergeTranscripts("oye y vi disponible la lista en aleatorio", "Oye, pon mi playlist en aleatorio.", [])).toBe(
       "oye EV pon mi playlist en aleatorio",
     );
+  });
+  it.each(["oye vi abre Spotify", "bueno di abre Spotify", "hola david abre Spotify", "y vi abre Spotify"])("'%s' solo llama a EV sin Whisper que lo desmienta", (t) => {
+    expect(mergeTranscripts(t, null, [], true)).toBe("oye EV abre Spotify");
+    expect(hasWakeWord(mergeTranscripts(t, null, [], false))).toBe(false);
+    expect(mergeTranscripts(t, "Oye, vi a tu mamá ayer.", [], true)).toBe("Oye vi a tu mamá ayer");
+    expect(mergeTranscripts(t, "Oye EV, abre Spotify.", [], true)).toBe("Oye EV, abre Spotify");
+  });
+  it("si Whisper solo omitió la forma dudosa, la llamada se conserva", () => {
+    expect(mergeTranscripts("oye vi abre spotify", "Oye, abre Spotify.", [], true)).toBe("oye EV abre Spotify");
+    expect(mergeTranscripts("oye vi abre spotify", "Oye, abre Spotify.", [], false)).toBe("Oye abre Spotify");
+    expect(mergeTranscripts("hola david abre la puerta", "Hola David, abre la puerta.", [], true)).toBe("Hola David, abre la puerta");
+  });
+  it.each(["oye vi que llegaste tarde", "hola gaby mándame la foto", "y ve para la casa", "ay vi una rata"])("'%s' es habla normal aunque falte Whisper", (t) => {
+    expect(mergeTranscripts(t, null, [], true)).toBe(t);
+  });
+  it.each([["oye vi", ""], ["oye di qué hora es", " qué hora es"], ["y vi ponme música", " ponme música"], ["oye beat soy Alex", " soy Alex"], ["oye vi para", " para"]])("'%s' llama a EV", (t, order) => {
+    expect(mergeTranscripts(t, null, [], true)).toBe(`oye EV${order}`);
+  });
+  it("una palabra más larga no es la llamada", () => {
+    for (const t of ["oye vicente ven", "bueno dime la verdad", "y ver una película", "oye vió algo"]) expect(mergeTranscripts(t, null, [], true)).toBe(t);
   });
   it("usa Vosk si Whisper falla o alucina", () => {
     expect(mergeTranscripts("pon mi playlist", null, [])).toBe("pon mi playlist");

@@ -1,0 +1,99 @@
+// Settings of the window, and what the engine says about itself. Engine options are read only: they are changed in its
+// configuration files, and the panel says so instead of offering a control that does nothing.
+import { byId, el, icon } from "./dom.js";
+
+const THEMES = [["dark", "Oscuro"], ["light", "Claro"], ["system", "Como Windows"]];
+const SIZES = [["100", "Normal"], ["115", "Grande"], ["130", "Muy grande"]];
+const PERMISSIONS = Object.freeze({
+  SAFE: "Pregunta antes de cada acción",
+  NORMAL: "Pregunta antes de lo importante",
+  AUTONOMOUS: "Actúa solo, salvo en lo delicado",
+});
+
+/** @param {{ onTheme: Function, onSize: Function, onPinned: Function, onShortcut: Function, onListening: Function, onClose: Function }} actions */
+export function createSettingsView(actions) {
+  const panel = byId("panel-settings");
+  let askingClose = false;
+  let shown = null;
+
+  function choice(name, label, options, value, onChange) {
+    return el("fieldset", { class: "setting choice" },
+      el("legend", {}, label),
+      el("div", { class: "segments" },
+        ...options.map(([id, text]) =>
+          el("label", { class: "segment" }, el("input", { type: "radio", name, value: id, checked: id === value, onchange: () => onChange(id) }), el("span", {}, text)),
+        ),
+      ),
+    );
+  }
+
+  function toggle(id, label, note, on, onChange, disabled = false) {
+    return el("div", { class: "setting" },
+      el("div", { class: "setting-text" }, el("span", { id: `${id}-label` }, label), note && el("p", { class: "setting-note", id: `${id}-note` }, note)),
+      el("button", { type: "button", id, class: "switch", role: "switch", "aria-checked": String(on), "aria-labelledby": `${id}-label`, "aria-describedby": note && `${id}-note`, disabled, onclick: () => onChange(!on) },
+        el("span", { class: "switch-word" }, on ? "Sí" : "No"),
+        el("span", { class: "switch-track", "aria-hidden": "true" }, el("span", { class: "switch-knob" })),
+      ),
+    );
+  }
+
+  const fact = (term, text, ok) => el("div", { class: "fact" }, el("dt", {}, term), el("dd", {}, ok !== undefined && icon(ok ? "check" : "alert"), el("span", {}, text)));
+
+  const voiceFact = (voice) => (voice.loading ? fact("Voz", "Cargando la voz") : fact("Voz", voice.ready ? "Lista" : voice.reason || "No disponible", voice.ready));
+
+  function closeRow(online) {
+    if (!askingClose) {
+      return el("button", { type: "button", id: "setClose", class: "btn", disabled: !online, onclick: () => { askingClose = true; actions.refresh(); byId("setKeep")?.focus(); } }, "Cerrar EV");
+    }
+    return el("div", { class: "item-ask", role: "group", "aria-label": "¿Cierro EV?" },
+      el("span", {}, "¿Cierro EV? Dejará de escuchar y de avisarte."),
+      el("button", { type: "button", id: "setKeep", class: "btn small", onclick: () => { askingClose = false; actions.refresh(); byId("setClose")?.focus(); } }, "Dejarlo abierto"),
+      el("button", { type: "button", id: "setCloseNow", class: "btn small danger", onclick: () => { askingClose = false; actions.onClose(); } }, "Cerrar EV"),
+    );
+  }
+
+  function render(view) {
+    // The engine repeats its state every 5 s, and a rebuild would take the focus and the click in progress
+    const key = JSON.stringify([view, askingClose]);
+    if (key === shown) return;
+    shown = key;
+    const { prefs, shortcut, engine, online, listening, profileName } = view;
+    const focused = panel.contains(document.activeElement) ? document.activeElement : null;
+    const scrollTop = panel.firstElementChild?.scrollTop ?? 0;
+    const shortcutNote = !shortcut
+      ? "No está disponible en esta ventana."
+      : shortcut.enabled && !shortcut.works
+        ? `Otro programa ya usa ${shortcut.label}, así que no funciona.`
+        : `${shortcut.label} muestra u oculta EV. Apágalo si escribes el símbolo € con AltGr + E.`;
+    const facts = !online
+      ? [el("p", { class: "setting-note" }, "Abre EV para ver su estado.")]
+      : [
+          el("dl", { class: "facts" },
+            fact("Perfil", profileName ?? "Nadie todavía"),
+            engine && fact("Permisos", PERMISSIONS[engine.permissionsMode] ?? "Se verán al elegir un perfil"),
+            engine && fact("Modelo", engine.llm.ready ? `${engine.llm.model} listo` : `${engine.llm.model} no responde`, engine.llm.ready),
+            engine && voiceFact(engine.voice),
+          ),
+          el("p", { class: "setting-note" }, "La voz, el modelo y los permisos se cambian en config/local.json y .env, dentro de la carpeta de EV."),
+        ];
+    panel.replaceChildren(
+      el("div", { class: "scroll settings", id: "setScroll", tabindex: "0", role: "region", "aria-label": "Ajustes" },
+        el("h2", {}, "Ventana"),
+        choice("theme", "Tema", THEMES, prefs.theme, actions.onTheme),
+        choice("size", "Tamaño del texto", SIZES, prefs.size, actions.onSize),
+        toggle("setPinned", "Siempre visible", "EV queda por encima de las demás ventanas.", prefs.pinned, actions.onPinned),
+        toggle("setShortcut", "Atajo de teclado", shortcutNote, Boolean(shortcut?.enabled), actions.onShortcut, !shortcut),
+        el("h2", {}, "EV"),
+        toggle("setListening", "Escuchar «Oye EV»", engine?.voice.loading ? "La voz se está cargando. Mientras tanto puedes escribirle." : engine && !engine.voice.ready ? "La voz no está disponible ahora." : "Si lo apagas, puedes seguir escribiéndole.", listening, actions.onListening, !online || !engine?.voice.ready),
+        ...facts,
+        closeRow(online),
+      ),
+    );
+    panel.firstElementChild.scrollTop = scrollTop;
+    // Rebuilding must not lose the keyboard position
+    if (focused?.id) byId(focused.id)?.focus();
+    else if (focused?.name) panel.querySelector(`input[name="${focused.name}"]:checked`)?.focus();
+  }
+
+  return { render };
+}

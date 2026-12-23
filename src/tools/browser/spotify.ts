@@ -1,4 +1,6 @@
 import type { BrowserPageLike } from "./controllers/base.js";
+import { BrowserError } from "./errors.js";
+import { gotoOrFail, hostMatches, waitUntil } from "./navigation.js";
 
 /**
  * Control del reproductor web de Spotify (open.spotify.com) dentro de Brave.
@@ -98,7 +100,7 @@ export class SpotifyController implements SpotifyPlayer {
 
   private async existingPage(userId: string): Promise<BrowserPageLike | null> {
     if (!(await this.host.connectIfRunning(userId))) return null;
-    return this.host.findPage(userId, (p) => p.url().includes("open.spotify.com"));
+    return this.host.findPage(userId, (p) => hostMatches(p.url(), "open.spotify.com"));
   }
 
   private async ensureLoggedIn(page: BrowserPageLike): Promise<void> {
@@ -141,11 +143,33 @@ export class SpotifyController implements SpotifyPlayer {
     return parseShuffleLabel(await readLabel());
   }
 
+  /** Plays a track row. Its button pauses when the song is already playing, so it is read before clicking. */
+  private async playRow(row: any): Promise<void> {
+    await row.hover().catch(() => {});
+    const button = row.locator("button").first();
+    const label = (await button.getAttribute("aria-label", { timeout: 4000 }).catch(() => "")) ?? "";
+    if (!/pausar|pause/i.test(label)) await button.click({ timeout: 5000 });
+  }
+
+  /** Waits until the player says it is playing (and that song, if given). */
+  private confirmPlaying(page: BrowserPageLike, rowText = ""): Promise<SpotifyNowPlaying | null> {
+    return waitUntil(
+      async () => {
+        const np = await this.readNowPlaying(page);
+        const sameSong = !rowText || (np.title !== "" && fold(rowText).includes(fold(np.title)));
+        return np.isPlaying && sameSong ? np : null;
+      },
+      6000,
+      400,
+      this.sleep,
+    );
+  }
+
   /** Reproduce una playlist. mode: shuffle = aleatorio, linear = en orden desde la 1ª, default = como esté. */
   async playPlaylist(userId: string, url: string, mode: "shuffle" | "linear" | "default"): Promise<SpotifyNowPlaying> {
     const page = await this.host.getSpotifyPage(userId, url);
     const id = playlistIdFromUrl(url);
-    if (id && !page.url().includes(id)) await page.goto(url, { waitUntil: "domcontentloaded" });
+    if (id && !page.url().includes(id)) await gotoOrFail(page, url);
     const playSel = "[data-testid='action-bar-row'] [data-testid='play-button']";
     try {
       await page.waitForSelector(playSel, { timeout: 15000 });
@@ -161,8 +185,7 @@ export class SpotifyController implements SpotifyPlayer {
       await this.setShuffleOnPage(page, false, "action-bar-row");
       const firstRow = page.locator("[data-testid='tracklist-row']").first();
       await firstRow.waitFor({ timeout: 10000 });
-      await firstRow.hover().catch(() => {});
-      await firstRow.locator("button").first().click({ timeout: 5000 });
+      await this.playRow(firstRow);
     } else {
       if (mode === "shuffle") await this.setShuffleOnPage(page, true, "action-bar-row");
       if (!alreadyPlaying) await playBtn.click({ timeout: 5000 });
@@ -173,13 +196,15 @@ export class SpotifyController implements SpotifyPlayer {
       }
     }
     await this.sleep(1600);
-    return this.readNowPlaying(page);
+    const np = await this.confirmPlaying(page);
+    if (!np) throw new BrowserError("PLAYBACK_NOT_CONFIRMED", "Abrí tu playlist en Spotify, pero no pude confirmar que esté sonando.");
+    return np;
   }
 
   /** Busca una canción y reproduce el primer resultado. null si Spotify no encontró nada. */
   async playSearch(userId: string, query: string): Promise<(SpotifyNowPlaying & { matched: string }) | null> {
     const page = await this.host.getSpotifyPage(userId);
-    await page.goto(`https://open.spotify.com/search/${encodeURIComponent(query)}/tracks`, { waitUntil: "domcontentloaded" });
+    await gotoOrFail(page, `https://open.spotify.com/search/${encodeURIComponent(query)}/tracks`);
     const row = page.locator("[data-testid='tracklist-row']").first();
     try {
       await row.waitFor({ timeout: 10000 });
@@ -192,10 +217,13 @@ export class SpotifyController implements SpotifyPlayer {
     const parts = rowText.split("\n").map((s) => s.trim()).filter(Boolean);
     const matchedTitle = parts[1] ?? query;
     const matchedArtist = parts[2];
-    await row.hover().catch(() => {});
-    await row.locator("button").first().click({ timeout: 5000 });
-    await this.sleep(1600);
-    const np = await this.readNowPlaying(page);
+    await this.playRow(row);
+    let np = await this.confirmPlaying(page, rowText);
+    if (!np) {
+      await this.playRow(row);
+      np = await this.confirmPlaying(page, rowText);
+    }
+    if (!np) throw new BrowserError("PLAYBACK_NOT_CONFIRMED", `Encontré "${matchedTitle}" en Spotify, pero no pude confirmar que esté sonando.`);
     return {
       ...np,
       title: np.title || matchedTitle,
@@ -211,7 +239,8 @@ export class SpotifyController implements SpotifyPlayer {
     const before = await this.readNowPlaying(page);
     if (play === undefined || before.isPlaying !== play) {
       await page.locator("[data-testid='control-button-playpause']").first().click({ timeout: 4000 });
-      await this.sleep(500);
+      const target = play ?? !before.isPlaying;
+      await waitUntil(async () => (await this.readNowPlaying(page)).isPlaying === target, 2500, 300, this.sleep);
     }
     return this.readNowPlaying(page);
   }

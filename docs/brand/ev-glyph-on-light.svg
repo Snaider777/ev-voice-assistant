@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="33 67 190 122" role="img">
+  <title>EV</title>
+  <desc>The letter E as three bars and the letter V with a voice bar inside</desc>
+  <g fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-width="25">
+    <path stroke="#151b29" d="M46 80h54M46 128h40M46 176h54"/>
+    <path stroke="#0b6478" d="M134 80l38 96 38-96"/>
+    <path stroke="#0b6478" d="M172 80v14"/>
+  </g>
+</svg>

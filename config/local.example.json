@@ -9,6 +9,8 @@
       "spokenName": "Ana",
       "responseStyle": "concise",
       "permissionsMode": "NORMAL",
+      "voice": "default",
+      "speechRate": 1.1,
       "aliases": [
         "ana maria"
       ],
@@ -23,6 +25,19 @@
       "permissionsMode": "SAFE"
     }
   ],
+  "llm": {
+    "provider": "ollama",
+    "model": "qwen2.5:7b",
+    "fallbacks": [
+      {
+        "provider": "ollama",
+        "model": "llama3.2:3b"
+      }
+    ]
+  },
+  "weather": {
+    "defaultPlace": "Ciudad de México"
+  },
   "pronunciations": {
     "PostgreSQL": "Postgres"
   },

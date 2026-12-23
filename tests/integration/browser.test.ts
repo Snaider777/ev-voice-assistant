@@ -64,6 +64,9 @@ describe("Browser integration — FASE 4 §24 §25", () => {
     // Sam uses separate profile
     await assistant.handleText("EV, cambia a Sam");
     res = await assistant.handleText("EV, abre el navegador");
+    // Sam is SAFE: EV asks before any external action
+    expect(browser.isOpen("sam")).toBe(false);
+    await assistant.handleText("sí");
     expect(browser.isOpen("sam")).toBe(true);
     expect(await browser.getCurrentUrl("sam")).toContain("about:blank");
     // Alex's page still is Google search, not sam's blank
@@ -75,11 +78,14 @@ describe("Browser integration — FASE 4 §24 §25", () => {
   it("EV, abre YouTube / GitHub / Google", async () => {
     const { assistant, browser, base } = makeAssistantWithBrowser();
     await assistant.handleText("EV, soy Sam");
-    let res = await assistant.handleText("EV, abre YouTube");
+    await assistant.handleText("EV, abre YouTube");
+    await assistant.handleText("sí");
     expect(await browser.getCurrentUrl("sam")).toBe("https://www.youtube.com");
-    res = await assistant.handleText("EV, abre GitHub");
+    await assistant.handleText("EV, abre GitHub");
+    await assistant.handleText("sí");
     expect(await browser.getCurrentUrl("sam")).toBe("https://github.com");
-    res = await assistant.handleText("EV, abre Google");
+    await assistant.handleText("EV, abre Google");
+    await assistant.handleText("sí");
     expect(await browser.getCurrentUrl("sam")).toBe("https://www.google.com");
     fs.rmSync(base, { recursive: true, force: true });
   });
@@ -90,7 +96,7 @@ describe("Browser integration — FASE 4 §24 §25", () => {
     await assistant.handleText("EV, abre el navegador");
     let res = await assistant.handleText("EV, abre una pestaña nueva");
     expect(res.usedTool).toBe("open_tab");
-    let tabs = await browser.listTabs("alex");
+    const tabs = await browser.listTabs("alex");
     expect(tabs.length).toBe(2);
 
     res = await assistant.handleText("EV, entra a https://example.com/page");
@@ -119,7 +125,7 @@ describe("Browser integration — FASE 4 §24 §25", () => {
     expect(pm.canExecute("LOW", { mode: "NORMAL" })).toBe("allow");
     expect(pm.canExecute("LOW", { mode: "SAFE" })).toBe("ask");
     expect(pm.canExecute("MEDIUM", { mode: "NORMAL" })).toBe("ask");
-    // Alex NORMAL can open_browser without confirm, Sam SAFE would need ask (but our assistant still allows with warning)
+    // Alex (NORMAL) opens the browser directly; Sam (SAFE) is asked first
   });
 
   it("voice-like: Hola EV, abre GitHub via VoicePipeline", async () => {

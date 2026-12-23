@@ -1,13 +1,23 @@
 import type { WebAIAdapter, ConversationItem, ReadConversationResult, ExtractedMessage } from "./base.js";
-import type { WebAIBrowserController } from "../controllers/base.js";
+import type { BrowserPageLike, WebAIBrowserController } from "../controllers/base.js";
 import { ChatGPTSelectors } from "../selectors/chatgpt.js";
 import { FileInjector } from "../ai/fileInjector.js";
+import { submitComposer, writeComposer } from "../ai/composer.js";
+import type { Allowlist } from "../../../security/allowlist.js";
+import { gotoOrFail, hostMatches, waitUntil } from "../navigation.js";
+import { rankTitles } from "../text.js";
+
+const CONVERSATION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function conversationId(url: string): string | null {
+  return /\/c\/([^/?#]+)/.exec(url)?.[1] ?? null;
+}
 
 export class ChatGPTAdapter implements WebAIAdapter {
   readonly providerName = "chatgpt";
   private browserController: WebAIBrowserController;
 
-  constructor(controller: WebAIBrowserController) {
+  constructor(controller: WebAIBrowserController, private readonly options: { allowlist?: Allowlist } = {}) {
     this.browserController = controller;
   }
 
@@ -28,21 +38,14 @@ export class ChatGPTAdapter implements WebAIAdapter {
   async newChat(userId: string): Promise<void> {
     const page = await this.browserController.getChatGPTPage(userId);
     for (const sel of ChatGPTSelectors.newChatButton) {
-      try {
-        const btn = await page.waitForSelector(sel, { timeout: 1500 });
-        if (btn) {
-          await page.click(sel);
-          return;
-        }
-      } catch {}
+      const clicked = await page.click(sel, { timeout: 1000 }).then(() => true, () => false);
+      if (clicked && (await waitUntil(async () => !conversationId(page.url()), 3000))) return;
     }
-    // Fallback: navegar directo a la raíz
-    await page.goto("https://chatgpt.com", { waitUntil: "domcontentloaded" });
+    await gotoOrFail(page, "https://chatgpt.com");
   }
 
   async searchConversations(userId: string, query: string): Promise<ConversationItem[]> {
     const page = await this.browserController.getChatGPTPage(userId);
-    const qLower = query.toLowerCase().trim();
 
     // Intentar abrir el buscador de ChatGPT
     let searchOpened = false;
@@ -70,72 +73,34 @@ export class ChatGPTAdapter implements WebAIAdapter {
       }
     }
 
-    // Extraer enlaces de conversaciones visibles
-    const items = await page.evaluate((selectors) => {
-      const results: Array<{ title: string; href: string }> = [];
-      const seen = new Set<string>();
-
-      for (const sel of selectors) {
-        const els = Array.from(document.querySelectorAll(sel));
-        for (const el of els) {
-          const a = el as HTMLAnchorElement;
-          const href = a.href || "";
-          const title = (a.innerText || a.getAttribute("title") || "").trim();
-          if (title && href && !seen.has(href)) {
-            seen.add(href);
-            results.push({ title, href });
-          }
-        }
-      }
-      return results;
-    }, ChatGPTSelectors.conversationLinks);
-
-    // Filtrar candidatos relevantes
-    const matched = items.filter((item) => {
-      const t = item.title.toLowerCase();
-      return t.includes(qLower) || qLower.split(" ").some((w) => w.length > 3 && t.includes(w));
-    });
-
-    return (matched.length > 0 ? matched : items.slice(0, 5)).map((m) => ({
-      title: m.title,
-      href: m.href,
-      id: m.href.split("/c/")[1] || m.href,
-    }));
+    const matched = rankTitles(await this.listLinks(page), query);
+    if (matched.length === 0 && searchOpened) await (page as any).keyboard?.press("Escape").catch(() => {});
+    return matched.map((m) => ({ title: m.title, href: m.href, id: conversationId(m.href) ?? m.href }));
   }
 
+  private listLinks(page: BrowserPageLike): Promise<Array<{ title: string; href: string }>> {
+    return page.evaluate((selector: string) => {
+      const seen = new Set<string>();
+      return Array.from(document.querySelectorAll(selector))
+        .map((el) => el as HTMLAnchorElement)
+        .map((a) => ({ title: (a.innerText || a.getAttribute("title") || "").trim(), href: a.href || "" }))
+        .filter((l) => l.title && l.href && !seen.has(l.href) && !!seen.add(l.href));
+    }, ChatGPTSelectors.conversationLinks.join(", "));
+  }
+
+  /** Opens a conversation by id, address or title. True only if ChatGPT ends up in it. */
   async selectConversation(userId: string, identifierOrTitle: string): Promise<boolean> {
     const page = await this.browserController.getChatGPTPage(userId);
-    const target = identifierOrTitle.toLowerCase().trim();
-
-    // Si es URL o ID directo
-    if (identifierOrTitle.startsWith("http") || /^[0-9a-f-]+$/i.test(identifierOrTitle)) {
-      const url = identifierOrTitle.startsWith("http")
-        ? identifierOrTitle
-        : `https://chatgpt.com/c/${identifierOrTitle}`;
-      await page.goto(url, { waitUntil: "domcontentloaded" });
-      return true;
-    }
-
-    // Buscar en los enlaces del DOM
-    const clicked = await page.evaluate(
-      ({ titleTarget, selectors }: { titleTarget: string; selectors: string[] }) => {
-        for (const sel of selectors) {
-          const els = Array.from(document.querySelectorAll(sel));
-          for (const el of els) {
-            const a = el as HTMLAnchorElement;
-            const text = (a.innerText || a.getAttribute("title") || "").toLowerCase().trim();
-            if (text.includes(titleTarget) || titleTarget.includes(text)) {
-              a.click();
-              return true;
-            }
-          }
-        }
-        return false;
-      },
-      { titleTarget: target, selectors: ChatGPTSelectors.conversationLinks }
-    );
-
-    return Boolean(clicked);
+    const wanted = identifierOrTitle.trim();
+    let url: string | undefined;
+    if (CONVERSATION_ID.test(wanted)) url = `https://chatgpt.com/c/${wanted}`;
+    else if (/^https?:/i.test(wanted)) url = hostMatches(wanted, "chatgpt.com") ? wanted : undefined;
+    else url = rankTitles(await this.listLinks(page), wanted)[0]?.href;
+    const id = url && conversationId(url);
+    if (!url || !id) return false;
+    await gotoOrFail(page, url);
+    // ChatGPT goes back to the home page when the conversation does not exist
+    return Boolean(await waitUntil(async () => conversationId(page.url()) === id, 3000));
   }
 
   async readConversation(
@@ -145,28 +110,17 @@ export class ChatGPTAdapter implements WebAIAdapter {
     const page = await this.browserController.getChatGPTPage(userId);
 
     const data = await page.evaluate(() => {
-      const turns = Array.from(document.querySelectorAll("article[data-testid*='conversation-turn'], div[data-message-author-role]"));
-      const msgs: Array<{ role: string; text: string }> = [];
-
-      for (const turn of turns) {
-        let role = turn.getAttribute("data-message-author-role") || "";
-        if (!role) {
-          const isUser = turn.querySelector("[data-message-author-role='user']") || turn.className.includes("user");
-          role = isUser ? "user" : "assistant";
-        }
-        const textEl = turn.querySelector(".markdown, .whitespace-pre-wrap, div.text-base") || turn;
-        const text = (textEl as HTMLElement).innerText?.trim() || "";
-        if (text) {
-          msgs.push({
-            role: role.toLowerCase().includes("user") ? "user" : "assistant",
-            text,
-          });
-        }
-      }
-
+      const byRole = Array.from(document.querySelectorAll("[data-message-author-role]"));
+      const found = byRole.length > 0 ? byRole : Array.from(document.querySelectorAll("article[data-testid*='conversation-turn']"));
       return {
         title: document.title.replace(/\s*-\s*ChatGPT$/i, "").trim(),
-        messages: msgs,
+        messages: found
+          .filter((el) => !found.some((other) => other !== el && other.contains(el)))
+          .map((el) => ({
+            role: (el.getAttribute("data-message-author-role") || (el.className.includes("user") ? "user" : "assistant")) === "user" ? "user" : "assistant",
+            text: (((el.querySelector(".markdown, .whitespace-pre-wrap, div.text-base") || el) as HTMLElement).innerText || "").trim(),
+          }))
+          .filter((m) => m.text),
       };
     });
 
@@ -197,79 +151,12 @@ export class ChatGPTAdapter implements WebAIAdapter {
   }
 
   async writePrompt(userId: string, promptText: string): Promise<void> {
-    const page = await this.browserController.getChatGPTPage(userId);
-
-    for (const sel of ChatGPTSelectors.composer) {
-      try {
-        const el = await page.waitForSelector(sel, { timeout: 1500 });
-        if (el) {
-          try {
-            await page.fill(sel, promptText);
-            return;
-          } catch {}
-          const ok = await page.evaluate(
-            ({ text, selector }: { text: string; selector: string }) => {
-              const node = document.querySelector(selector) as HTMLElement;
-              if (node) {
-                node.focus();
-                if ("value" in node) {
-                  (node as HTMLInputElement).value = text;
-                } else {
-                  const p = node.querySelector("p");
-                  if (p) {
-                    p.textContent = text;
-                  } else {
-                    node.innerText = text;
-                  }
-                }
-                node.dispatchEvent(new Event("input", { bubbles: true, cancelable: true }));
-                node.dispatchEvent(new Event("change", { bubbles: true, cancelable: true }));
-                try {
-                  node.dispatchEvent(new InputEvent("input", { bubbles: true, cancelable: true, inputType: "insertText", data: text }));
-                } catch {}
-                return true;
-              }
-              return false;
-            },
-            { text: promptText, selector: sel }
-          );
-          if (ok) return;
-        }
-      } catch {}
-    }
-
-    throw new Error("UI_CALIBRATION_REQUIRED: No pude localizar el cuadro de texto de ChatGPT. Puede que la interfaz haya cambiado.");
+    await writeComposer(await this.browserController.getChatGPTPage(userId), ChatGPTSelectors.composer, promptText, "ChatGPT");
   }
 
+  /** Resolves only when the message appears in the conversation. */
   async sendPrompt(userId: string): Promise<void> {
-    const page = await this.browserController.getChatGPTPage(userId);
-
-    for (const sel of ChatGPTSelectors.sendButton) {
-      try {
-        const btn = await page.waitForSelector(sel, { timeout: 1500 });
-        if (btn) {
-          await page.click(sel);
-          return;
-        }
-      } catch {}
-    }
-
-    // Fallback: pulsar Enter en el composer
-    for (const compSel of ChatGPTSelectors.composer) {
-      try {
-        const comp = await page.waitForSelector(compSel, { timeout: 1000 });
-        if (comp) {
-          await page.click(compSel);
-          const p = page as any;
-          if (p.keyboard?.press) {
-            await p.keyboard.press("Enter");
-            return;
-          }
-        }
-      } catch {}
-    }
-
-    throw new Error("UI_CALIBRATION_REQUIRED: No pude localizar el botón de enviar en ChatGPT.");
+    await submitComposer(await this.browserController.getChatGPTPage(userId), ChatGPTSelectors, "ChatGPT");
   }
 
   async injectFile(
@@ -286,7 +173,7 @@ export class ChatGPTAdapter implements WebAIAdapter {
         attachButton: ChatGPTSelectors.attachButton,
         composer: ChatGPTSelectors.composer,
       },
-      options
+      { ...options, allowlist: this.options.allowlist }
     );
     return {
       modeUsed: result.modeUsed,
@@ -294,30 +181,27 @@ export class ChatGPTAdapter implements WebAIAdapter {
     };
   }
 
+  /** True only if the control exists and ends in the requested state. */
   async setOption(userId: string, key: string, value: unknown): Promise<boolean> {
     if (key === "thinking" || key === "pensar") {
       const page = await this.browserController.getChatGPTPage(userId);
-      const shouldEnable = Boolean(value);
-
-      return Boolean(
-        await page.evaluate(
-          ({ enable, selectors }: { enable: boolean; selectors: string[] }) => {
-            for (const sel of selectors) {
-              const btn = document.querySelector(sel) as HTMLElement;
-              if (btn) {
-                const isPressed = btn.getAttribute("aria-pressed") === "true" || btn.className.includes("active");
-                if (isPressed !== enable) {
-                  btn.click();
-                  return true;
-                }
-                return true;
-              }
-            }
-            return false;
+      const enable = Boolean(value);
+      const readOrClick = (click: boolean): Promise<string | null> =>
+        page.evaluate(
+          ({ selectors, click }: { selectors: string; click: boolean }) => {
+            const btn = (document.querySelector(selectors) ||
+              Array.from(document.querySelectorAll("form button")).find((b) => /^(?:think|thinking|pensar|razonar)$/i.test(((b as HTMLElement).innerText || "").trim()))) as HTMLElement | null | undefined;
+            if (!btn) return null;
+            if (click) btn.click();
+            return btn.getAttribute("aria-pressed");
           },
-          { enable: shouldEnable, selectors: ChatGPTSelectors.thinkingToggle }
-        )
-      );
+          { selectors: ChatGPTSelectors.thinkingToggle.join(", "), click }
+        );
+      const state = await readOrClick(false);
+      if (state === null) return false;
+      if ((state === "true") === enable) return true;
+      await readOrClick(true);
+      return Boolean(await waitUntil(async () => ((await readOrClick(false)) === "true") === enable, 2000));
     }
     return false;
   }

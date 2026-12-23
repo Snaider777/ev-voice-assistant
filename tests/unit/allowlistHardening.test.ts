@@ -65,6 +65,13 @@ describe("Allowlist hardening (§28)", () => {
     expect(al.isPathAllowed(path.join(root, "cookies-receta.pdf"), "open")).toBe(true);
   });
 
+  it.each([" ", "."])("a very long run of %j in a name does not freeze EV", (char) => {
+    const al = new Allowlist({ allowedRoots: [root] });
+    const start = performance.now();
+    al.isPathAllowed(path.join(root, `a${char.repeat(80_000)}x`), "read");
+    expect(performance.now() - start).toBeLessThan(500);
+  });
+
   it("protects .git for read/write/copy/delete but not for listing or legacy (git tools) calls", () => {
     const al = new Allowlist({ allowedRoots: [root] });
     const gitConfig = path.join(root, "repo", ".git", "config");
@@ -119,5 +126,104 @@ describe("Allowlist hardening (§28)", () => {
     } finally {
       fs.unlinkSync(link); // removes the junction itself, never the target's contents
     }
+  });
+
+  it.runIf(isWindows)("follows junctions also for files that do not exist yet", () => {
+    const al = new Allowlist({ allowedRoots: [root] });
+    const link = path.join(root, "salida");
+    const broken = path.join(root, "roto");
+    fs.symlinkSync(outside, link, "junction");
+    fs.symlinkSync(path.join(outside, "no-existe"), broken, "junction");
+    try {
+      expect(al.isPathAllowed(path.join(link, "sub", "evil.cmd"), "write")).toBe(false);
+      expect(al.isPathAllowed(path.join(broken, "evil.cmd"), "write")).toBe(false);
+      expect(al.isPathAllowed(path.join(root, "nueva", "sub", "notas.txt"), "write")).toBe(true);
+    } finally {
+      fs.unlinkSync(link);
+      fs.unlinkSync(broken);
+    }
+  });
+
+  it.runIf(isWindows)("sees through short 8.3 names, trailing dots and NTFS streams", () => {
+    const al = new Allowlist({ allowedRoots: [root] });
+    const appData = path.join(root, "AppData");
+    fs.mkdirSync(appData, { recursive: true });
+    fs.symlinkSync(appData, path.join(root, "APPDAT~1"), "junction"); // same effect as a short name, on any disk
+    expect(al.isPathAllowed(path.join(root, "APPDAT~1", "nuevo.txt"), "write")).toBe(false);
+    fs.unlinkSync(path.join(root, "APPDAT~1"));
+    expect(al.isPathAllowed(path.join(root, ".ssh.", "id_rsa"), "read")).toBe(false);
+    expect(al.isPathAllowed(path.join(root, "proyecto", ".env::$DATA"), "read")).toBe(false);
+  });
+
+  it("closes the dot files and folders of the home folder, but not those of a project", () => {
+    vi.stubEnv("USERPROFILE", root);
+    const al = new Allowlist();
+    const denied = [[".codex", "auth.json"], [".gemini", "oauth_creds.json"], [".claude.json"], [".config", "gh", "hosts.yml"], [".gitconfig"], [".nueva-herramienta", "sesion"]];
+    for (const parts of denied) {
+      for (const op of ["open", "read", "list", "copy", "delete", "write"] as const) {
+        expect(al.checkPath(path.join(root, ...parts), op), `${op} ${parts.join("/")}`).toMatchObject({ allowed: false, reason: "PROTECTED_PATH" });
+      }
+    }
+    expect(al.isPathAllowed(path.join(root, "dev", "web", ".vscode", "settings.json"), "read")).toBe(true);
+    expect(al.isPathAllowed(path.join(root, "dev", "web", ".github", "ci.yml"), "read")).toBe(true);
+    // A folder chosen on purpose stays usable, like the one inside AppData above.
+    const chosen = new Allowlist({ allowedRoots: [path.join(root, ".proyectos")] });
+    expect(chosen.isPathAllowed(path.join(root, ".proyectos", "web", "index.html"), "read")).toBe(true);
+  });
+
+  it("denies the sign-in files of other programs in any folder", () => {
+    const al = new Allowlist({ allowedRoots: [root] });
+    for (const name of ["auth.json", "oauth_creds.json", "_netrc", ".netrc"]) expect(al.isPathAllowed(path.join(root, "copia", name), "read"), name).toBe(false);
+  });
+
+  it.runIf(isWindows)("applies the blocked names to the real path behind a link or a short name", () => {
+    const al = new Allowlist({ allowedRoots: [root] });
+    const store = path.join(root, "password store");
+    fs.mkdirSync(store);
+    fs.writeFileSync(path.join(store, "nota.txt"), "x");
+    // Same effect as the short name PASSWO~1, also on disks that do not create them.
+    fs.symlinkSync(store, path.join(root, "cosas"), "junction");
+    try {
+      expect(al.checkPath(path.join(root, "cosas", "nota.txt"), "read")).toMatchObject({ allowed: false, reason: "BLOCKED_PATTERN" });
+      expect(al.checkPath(path.join(root, "cosas", "nueva.txt"), "write")).toMatchObject({ allowed: false, reason: "BLOCKED_PATTERN" });
+    } finally {
+      fs.unlinkSync(path.join(root, "cosas"));
+    }
+  });
+
+  it("closes EV's private stores to every user and operation", () => {
+    const al = new Allowlist({ allowedRoots: [root], evRoot: path.join(root, "EV"), privatePaths: [path.join(root, "otra-memoria")] });
+    const denied = [
+      ["EV", "data", "memory", "ev.db"],
+      ["EV", "data", "speaker", "alex.json"],
+      ["EV", "data", "runtime", "ipc.json"],
+      ["EV", "data", "notas.txt"],
+      ["EV", "data"],
+      ["EV", "config", "local.json"],
+      ["EV", "config", "voice-corrections.local.json"],
+      ["otra-memoria", "sam", "entries.json"],
+    ];
+    for (const parts of denied) {
+      for (const op of ["open", "read", "list", "copy", "delete", "write"] as const) {
+        expect(al.isPathAllowed(path.join(root, ...parts), op), `${op} ${parts.join("/")}`).toBe(false);
+      }
+    }
+    expect(al.isPathAllowed(path.join(root, "EV", "config", "default.json"), "read")).toBe(true);
+    expect(al.isPathAllowed(path.join(root, "otro", "data", "ventas.csv"), "read")).toBe(true);
+  });
+
+  it("protects the real EV folder by default", () => {
+    vi.stubEnv("USERPROFILE", root);
+    const al = new Allowlist();
+    expect(al.isPathAllowed("data/memory/ev.db", "delete")).toBe(false);
+    expect(al.isPathAllowed("config/local.json", "read")).toBe(false);
+    // An explicit root inside data\ still cannot open the private stores.
+    const inData = new Allowlist({ allowedRoots: [path.resolve("data")] });
+    expect(inData.isPathAllowed("data/notas.txt", "write")).toBe(true);
+    expect(inData.isPathAllowed("data/memory/ev.db", "read")).toBe(false);
+  });
+
+  it("takes a plain list as the allowed roots", () => {
+    expect(new Allowlist([root]).getAllowedRoots()).toEqual([path.resolve(root)]);
   });
 });

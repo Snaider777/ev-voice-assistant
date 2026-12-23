@@ -10,6 +10,12 @@ export interface AntigravitySessionSummary {
   transcriptPath: string;
 }
 
+/** The expression only sees the text up to the last closing tag: each tag left open after it would be searched to the end. */
+function withoutThoughts(text: string): string {
+  const closed = text.toLowerCase().lastIndexOf("</thought>") + "</thought>".length;
+  return text.slice(0, closed).replace(/<thought>[\s\S]*?<\/thought>/gi, "") + text.slice(closed);
+}
+
 export class AntigravityTranscriptReader {
   private brainRoot: string;
 
@@ -35,37 +41,38 @@ export class AntigravityTranscriptReader {
     }
 
     const entries = await fs.promises.readdir(this.brainRoot, { withFileTypes: true });
-    const sessions: AntigravitySessionSummary[] = [];
-
+    const files: Array<{ id: string; file: string; updated: Date }> = [];
     for (const entry of entries) {
-      if (!entry.isDirectory()) continue;
+      const file = entry.isDirectory() ? this.transcriptPath(entry.name) : null;
+      const stats = file && (await fs.promises.stat(file).catch(() => null));
+      if (file && stats) files.push({ id: entry.name, file, updated: stats.mtime });
+    }
+    files.sort((a, b) => b.updated.getTime() - a.updated.getTime());
 
-      const convId = entry.name;
-      // Posibles ubicaciones de transcript
-      const transcriptPath = path.join(this.brainRoot, convId, ".system_generated", "logs", "transcript.jsonl");
-      const fallbackPath = path.join(this.brainRoot, convId, "transcript.jsonl");
-
-      const finalPath = fs.existsSync(transcriptPath) ? transcriptPath : (fs.existsSync(fallbackPath) ? fallbackPath : null);
-      if (!finalPath) continue;
-
+    const sessions: AntigravitySessionSummary[] = [];
+    for (const { id, file, updated } of files) {
+      if (sessions.length >= limit) break; // only the ones needed are read
       try {
-        const stats = await fs.promises.stat(finalPath);
-        const parsed = await this.readTranscriptFile(finalPath);
-
+        const parsed = await this.readTranscriptFile(file);
         sessions.push({
-          conversationId: convId,
+          conversationId: id,
           firstUserPrompt: parsed.firstUserPrompt || "Conversación sin título",
           lastResponse: parsed.lastResponse || "Sin respuesta generada",
-          lastUpdated: stats.mtime,
-          transcriptPath: finalPath,
+          lastUpdated: updated,
+          transcriptPath: file,
         });
       } catch {
         // Ignorar si el archivo está bloqueado temporalmente
       }
     }
+    return sessions;
+  }
 
-    sessions.sort((a, b) => b.lastUpdated.getTime() - a.lastUpdated.getTime());
-    return sessions.slice(0, limit);
+  private transcriptPath(conversationId: string): string | null {
+    // The id becomes a folder name: it must not leave the brain folder
+    if (!/^[\w-]+$/.test(conversationId)) return null;
+    const base = path.join(this.brainRoot, conversationId);
+    return [path.join(base, ".system_generated", "logs", "transcript.jsonl"), path.join(base, "transcript.jsonl")].find((p) => fs.existsSync(p)) ?? null;
   }
 
   /**
@@ -127,9 +134,7 @@ export class AntigravityTranscriptReader {
       targetConvId = recent[0].conversationId;
     }
 
-    const transcriptPath = path.join(this.brainRoot, targetConvId, ".system_generated", "logs", "transcript.jsonl");
-    const fallbackPath = path.join(this.brainRoot, targetConvId, "transcript.jsonl");
-    const finalPath = fs.existsSync(transcriptPath) ? transcriptPath : (fs.existsSync(fallbackPath) ? fallbackPath : null);
+    const finalPath = this.transcriptPath(targetConvId);
 
     if (!finalPath) {
       throw new Error(`TRANSCRIPT_NOT_FOUND: No se encontró transcript para la sesión ${targetConvId}`);
@@ -142,8 +147,7 @@ export class AntigravityTranscriptReader {
     }
 
     // Limpiar etiquetas especiales de Antigravity como <thought>, etc.
-    let cleanResponse = parsed.lastResponse
-      .replace(/<thought>[\s\S]*?<\/thought>/gi, "")
+    let cleanResponse = withoutThoughts(parsed.lastResponse)
       .replace(/```[\s\S]*?```/gi, "Bloque de código omitido para la lectura por voz.")
       .trim();
 
@@ -176,8 +180,9 @@ export class AntigravityTranscriptReader {
         if (!firstUserPrompt && (item.type === "USER_INPUT" || item.source === "USER_EXPLICIT")) {
           // Extraer texto limpio de USER_REQUEST si existe
           const text = item.content || "";
-          const match = /<USER_REQUEST>([\s\S]*?)<\/USER_REQUEST>/.exec(text);
-          firstUserPrompt = (match ? match[1] : text).trim().slice(0, 150);
+          const start = text.indexOf("<USER_REQUEST>");
+          const end = text.indexOf("</USER_REQUEST>", start);
+          firstUserPrompt = (start >= 0 && end >= 0 ? text.slice(start + "<USER_REQUEST>".length, end) : text).trim().slice(0, 150);
         }
 
         if (item.type === "PLANNER_RESPONSE" || item.source === "MODEL") {

@@ -8,6 +8,9 @@ echo   Iniciando EV (Asistente Personal Inteligente)
 echo ========================================================
 echo.
 
+:: 0. Mantener al dia los accesos directos del Escritorio (ruta e icono), en segundo plano
+start "" /b powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "scripts\create-shortcut.ps1" > nul 2>&1
+
 :: 1. Modelo de lenguaje local (Ollama): iniciarlo si no responde
 powershell -NoProfile -NonInteractive -Command "try { Invoke-RestMethod http://127.0.0.1:11434/api/tags -TimeoutSec 2 | Out-Null; exit 0 } catch { exit 1 }"
 if errorlevel 1 (
@@ -30,7 +33,15 @@ if exist "apps\desktop\node_modules\.bin\electron.cmd" (
 
 :: 3. Motor de EV (voz Vosk + Whisper, herramientas, LLM)
 call npx tsx src/index.ts
+set EV_EXIT=%errorlevel%
 
-:: 4. Al cerrar el motor, cerrar tambien la interfaz
+:: 4. Codigo 3: EV ya estaba abierto. La interfaz es del otro motor, asi que no se cierra
+if "%EV_EXIT%"=="3" (
+    timeout /t 5 > nul 2>&1
+    exit /b 3
+)
+
+:: 5. Al cerrar el motor, cerrar tambien la interfaz. Si fallo, dejar el motivo a la vista
 taskkill /F /IM electron.exe /FI "WINDOWTITLE eq EV*" > nul 2>&1
-exit /b 0
+if not "%EV_EXIT%"=="0" pause
+exit /b %EV_EXIT%

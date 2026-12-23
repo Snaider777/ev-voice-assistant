@@ -15,6 +15,9 @@ import { Allowlist } from "../../src/security/allowlist.js";
 import { createFilesystemTools } from "../../src/tools/filesystem/tools.js";
 import { createSystemTools, createDefaultSystemState } from "../../src/tools/system/tools.js";
 import { MockSystemTray } from "../../src/tools/system/tray.js";
+import { createFakeSpawn } from "../helpers/fakeSpawn.js";
+import { createFakePowerShell } from "../helpers/fakePowerShell.js";
+import type { EVTool } from "../../src/tools/types.js";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -35,61 +38,71 @@ function makeAssistant() {
   const tray = new MockSystemTray();
   const tools = new ToolRegistry();
   tools.register(createGetTimeTool());
-  const fsTools = createFilesystemTools(allowlist);
+  const fsTools = createFilesystemTools(allowlist) as unknown as Record<string, EVTool>;
+  // The assistant asks for ./data/<name>: record it instead of writing in the real data folder
+  const created: unknown[] = [];
+  fsTools["create_file"] = {
+    ...fsTools["create_file"]!,
+    execute: async (input) => {
+      created.push(input);
+      return { success: true, tool: "create_file", data: input };
+    },
+  };
   for (const t of Object.values(fsTools)) tools.register(t as never);
-  const sysTools = createSystemTools(allowlist, systemState);
+  // Nothing real: no window opens and the PC volume does not move
+  const spawn = createFakeSpawn();
+  const pc = createFakePowerShell();
+  const sysTools = createSystemTools(allowlist, systemState, { spawn: spawn.spawnImpl, runPowerShell: pc.run, platform: "win32" });
   for (const t of Object.values(sysTools)) tools.register(t as never);
   const pm = new PermissionManager();
   const llm = new MockLLMProvider({ defaultResponse: "Respuesta." });
   const assistant = new Assistant({ config, logger, llm, users, sessions, memory, tools, permissions: pm, pronunciation: pron, allowlist, systemState, systemTray: tray });
-  return { assistant, base, systemState, tray, allowlist };
+  return { assistant, base, systemState, tray, allowlist, spawn, pc, created };
 }
 
 describe("FASE 7 — Windows Integration §28 §42", () => {
   it("EV, abre Visual Studio Code → launch_application (allowlist, MEDIUM asks)", async () => {
-    const { assistant, systemState, base } = makeAssistant();
+    const { assistant, systemState, base, spawn } = makeAssistant();
     await assistant.handleText("EV, soy Alex");
     let res = await assistant.handleText("EV, abre Visual Studio Code");
     // MEDIUM in NORMAL → ask
-    expect(res.text).toContain("¿Confirmas?");
+    expect(res.text).toMatch(/¿.+\?/);
+    expect(spawn.calls).toHaveLength(0);
     res = await assistant.handleText("Sí");
-    expect(systemState.lastApp).toBe("code");
+    expect(systemState.lastApp).toBe("Visual Studio Code");
+    expect(spawn.calls[0]!.args).toEqual(['"shell:AppsFolder\\Microsoft.VisualStudioCode"']);
     // Sam SAFE also asks
     await assistant.handleText("EV, cambia a Sam");
     res = await assistant.handleText("EV, abre Visual Studio Code");
-    expect(res.text).toContain("¿Confirmas?");
+    expect(res.text).toMatch(/¿.+\?/);
+    expect(spawn.calls).toHaveLength(1);
     fs.rmSync(base, { recursive: true, force: true });
   });
 
   it("EV, baja el volumen al 30% (NORMAL allows LOW)", async () => {
-    const { assistant, systemState, base } = makeAssistant();
+    const { assistant, systemState, base, pc } = makeAssistant();
     await assistant.handleText("EV, soy Alex"); // NORMAL allows LOW without ask
     const res = await assistant.handleText("EV, baja el volumen al 30%");
     expect(res.usedTool).toBe("set_volume");
     expect(systemState.volume).toBe(30);
+    expect(pc.pc.level).toBe(30);
     // Sam SAFE will ask
     await assistant.handleText("EV, cambia a Sam");
     const res2 = await assistant.handleText("EV, baja el volumen al 30%");
-    expect(res2.text).toContain("¿Confirmas?");
+    expect(res2.text).toMatch(/¿.+\?/);
     fs.rmSync(base, { recursive: true, force: true });
   });
 
   it("EV, crea un archivo llamado notas.txt (MEDIUM, allowlist)", async () => {
-    const { assistant, base } = makeAssistant();
+    const { assistant, base, created } = makeAssistant();
     await assistant.handleText("EV, soy Alex");
     // Alex NORMAL → MEDIUM asks, so first will ask confirmation
-    let res = await assistant.handleText("EV, crea un archivo llamado notas.txt");
-    expect(res.text).toContain("¿Confirmas?");
-    // Confirm
-    res = await assistant.handleText("Sí");
-    expect(res.text).toContain("create_file");
-    const created = path.join(base, "notas.txt"); // assistant maps to ./data/notas.txt → resolves under allowedRoots? Our allowlist includes base, so ./data/notas.txt may not be under base; but tmp base includes data? Actually path ./data/notas.txt resolves to project data, not tmp base. Our allowlist includes base and data, so both allowed.
-    // Check file exists in project data or tmp
-    const exists = fs.existsSync(created) || fs.existsSync(path.resolve("./data/notas.txt"));
-    expect(exists).toBe(true);
-    // Cleanup
-    if (fs.existsSync(created)) fs.unlinkSync(created);
-    if (fs.existsSync(path.resolve("./data/notas.txt"))) fs.unlinkSync(path.resolve("./data/notas.txt"));
+    const res = await assistant.handleText("EV, crea un archivo llamado notas.txt");
+    expect(res.text).toMatch(/¿.+\?/);
+    expect(created).toHaveLength(0);
+    await assistant.handleText("Sí");
+    expect(created).toHaveLength(1);
+    expect((created[0] as { path: string }).path).toMatch(/notas\.txt$/);
     fs.rmSync(base, { recursive: true, force: true });
   });
 

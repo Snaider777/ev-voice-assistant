@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { PermissionMode } from "../permissions/types.js";
 import type { UserProfile } from "./types.js";
 
 /**
@@ -28,10 +29,11 @@ export const EXAMPLE_PROFILES: readonly ProfileConfig[] = Object.freeze([
   { id: "sam", displayName: "Sam", spokenName: "Sam", responseStyle: "detailed", permissionsMode: "SAFE" },
 ]);
 
-export function profileFromConfig(cfg: ProfileConfig, fallbackLanguage = "es"): UserProfile {
+/** `fallbackMode` is `permissions.defaultMode` of the configuration, for profiles without their own mode. */
+export function profileFromConfig(cfg: ProfileConfig, fallbackLanguage = "es", fallbackMode: PermissionMode = "NORMAL"): UserProfile {
   const parsed = ProfileConfigSchema.parse(cfg);
   const language = parsed.language ?? fallbackLanguage;
-  const mode = parsed.permissionsMode ?? "NORMAL";
+  const mode = parsed.permissionsMode ?? fallbackMode;
   const profile: UserProfile = {
     id: parsed.id,
     displayName: parsed.displayName,
@@ -54,8 +56,8 @@ export function profileFromConfig(cfg: ProfileConfig, fallbackLanguage = "es"): 
   return profile;
 }
 
-export function profilesFromConfig(list: readonly ProfileConfig[], fallbackLanguage = "es"): UserProfile[] {
-  return list.map((p) => profileFromConfig(p, fallbackLanguage));
+export function profilesFromConfig(list: readonly ProfileConfig[], fallbackLanguage = "es", fallbackMode: PermissionMode = "NORMAL"): UserProfile[] {
+  return list.map((p) => profileFromConfig(p, fallbackLanguage, fallbackMode));
 }
 
 function withOverrides(base: UserProfile, overrides: Partial<UserProfile>): UserProfile {

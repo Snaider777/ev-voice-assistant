@@ -1,195 +1,121 @@
 <!doctype html>
-<html lang="es">
+<html lang="es" data-theme="dark">
 <head>
   <meta charset="utf-8" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>EV</title>
-  <link rel="stylesheet" href="src/styles.css" />
-  <script src="src/renderer.js" defer></script>
+  <link rel="icon" href="assets/avatar.ico" />
+  <link rel="stylesheet" href="src/styles/tokens.css" />
+  <link rel="stylesheet" href="src/styles/base.css" />
+  <link rel="stylesheet" href="src/styles/shell.css" />
+  <link rel="stylesheet" href="src/styles/panels.css" />
+  <link rel="stylesheet" href="src/styles/overlays.css" />
+  <script type="module" src="src/renderer/app.js"></script>
 </head>
 <body>
-  <div id="app" class="app mode-compact state-idle">
+  <svg class="sprite" aria-hidden="true">
+    <symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></symbol>
+    <symbol id="i-mic-off" viewBox="0 0 24 24"><path d="M4 4l16 16M9 9v2a3 3 0 0 0 5 2.2M15 10V6a3 3 0 0 0-5.7-1.3M5 11a7 7 0 0 0 11.3 5.5M19 11a7 7 0 0 1-.6 2.8M12 18v3"/></symbol>
+    <symbol id="i-expand" viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-7 7M10 20H4v-6M4 20l7-7"/></symbol>
+    <symbol id="i-shrink" viewBox="0 0 24 24"><path d="M20 10h-6V4M14 10l6-6M4 14h6v6M10 14l-6 6"/></symbol>
+    <symbol id="i-minus" viewBox="0 0 24 24"><path d="M6 12h12"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+    <symbol id="i-activity" viewBox="0 0 24 24"><path d="M3 12h4l3-7 4 14 3-7h4"/></symbol>
+    <symbol id="i-settings" viewBox="0 0 24 24"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></symbol>
+    <symbol id="i-chat" viewBox="0 0 24 24"><path d="M5 5h14a1.5 1.5 0 0 1 1.5 1.5v8A1.5 1.5 0 0 1 19 16h-7l-4.5 4v-4H5a1.5 1.5 0 0 1-1.5-1.5v-8A1.5 1.5 0 0 1 5 5z"/></symbol>
+    <symbol id="i-memory" viewBox="0 0 24 24"><path d="M7 4h10a1 1 0 0 1 1 1v15l-6-4-6 4V5a1 1 0 0 1 1-1z"/></symbol>
+    <symbol id="i-reminders" viewBox="0 0 24 24"><path d="M6 10a6 6 0 0 1 12 0c0 5 2 6 2 7H4c0-1 2-2 2-7M10 20.5a2.2 2.2 0 0 0 4 0"/></symbol>
+    <symbol id="i-notes" viewBox="0 0 24 24"><path d="M6 3.5h8l4.5 4.5v12a.5.5 0 0 1-.5.5H6a.5.5 0 0 1-.5-.5V4a.5.5 0 0 1 .5-.5zM14 3.5V8h4.5M9 12.5h6M9 16.5h4"/></symbol>
+    <symbol id="i-send" viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></symbol>
+    <symbol id="i-stop" viewBox="0 0 24 24"><rect class="solid" x="7" y="7" width="10" height="10" rx="1.5"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6"/><path d="M20 20l-4.6-4.6"/></symbol>
+    <symbol id="i-chevron" viewBox="0 0 24 24"><path d="M7 10l5 5 5-5"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 4l9 16H3zM12 10v4.5M12 17.3v.2"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4.5h6V7M6.5 7l1 13h9l1-13M10 11v5M14 11v5"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8.5" y="8.5" width="11" height="11" rx="2"/><path d="M15.5 8.5v-2a2 2 0 0 0-2-2h-7a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h2"/></symbol>
+    <symbol id="i-people" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M3 19.5a6 6 0 0 1 12 0M16 5a3.5 3.5 0 0 1 0 6.5M18 14.5a6 6 0 0 1 3 5"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></symbol>
+    <symbol id="i-dots" viewBox="0 0 24 24"><g class="solid"><circle cx="6" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="18" cy="12" r="1.8"/></g></symbol>
+    <symbol id="i-gear" viewBox="0 0 24 24"><path d="M13 3L5 13.5h6L10 21l8-10.5h-6z"/></symbol>
+    <symbol id="i-voice" viewBox="0 0 24 24"><path d="M4 10v4M8 7v10M12 4v16M16 8v8M20 10.5v3"/></symbol>
+    <symbol id="i-pause" viewBox="0 0 24 24"><path d="M9 6v12M15 6v12"/></symbol>
+    <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5.5v13l10.5-6.5z"/></symbol>
+    <symbol id="i-next" viewBox="0 0 24 24"><path d="M6 6v12l9-6zM18 6v12"/></symbol>
+    <symbol id="i-prev" viewBox="0 0 24 24"><path d="M18 6v12l-9-6zM6 6v12"/></symbol>
+    <symbol id="i-shuffle" viewBox="0 0 24 24"><path d="M3 7h3.5c5 0 6 10 11 10H21M18 14l3 3-3 3M3 17h3.5c1.7 0 2.9-1.2 3.9-2.8M14 8.5c1-1 2.1-1.5 3.5-1.5H21M18 4l3 3-3 3"/></symbol>
+    <symbol id="i-unplug" viewBox="0 0 24 24"><path d="M4 4l16 16M8 8v3a5 5 0 0 0 7 4.5M16.5 12.5A5 5 0 0 0 17 11V8h-5M9.5 3v2M14.5 3v5M12 16.5V21"/></symbol>
+    <symbol id="i-ready" viewBox="0 0 24 24"><circle cx="12" cy="12" r="7.5"/><circle class="solid" cx="12" cy="12" r="2.5"/></symbol>
+  </svg>
 
-    <!-- Barra superior (arrastrable) -->
+  <div id="app" class="app" data-mode="compact" data-state="idle" data-connection="connecting">
     <header class="titlebar">
-      <div class="brand">
-        <span class="brand-dot" aria-hidden="true"></span>
-        <span class="brand-name">EV</span>
-        <span id="demoBadge" class="demo-badge" hidden>Demo</span>
-      </div>
-
-      <div class="user-switch" role="group" aria-label="Perfil activo">
-        <!-- Los botones de perfil se crean desde la configuración (config/local.json o config/default.json) -->
-      </div>
-
+      <svg class="glyph" viewBox="33 67 190 122" aria-hidden="true"><path class="glyph-e" d="M46 80h54M46 128h40M46 176h54"/><path class="glyph-v" d="M134 80l38 96 38-96M172 80v14"/></svg>
+      <h1 class="sr-only">EV</h1>
+      <button id="profileBtn" type="button" class="profile-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="profileMenu">
+        <span id="profileInitial" class="initial" aria-hidden="true"></span>
+        <span id="profileName" class="profile-name">Elige perfil</span>
+        <svg class="ico small" aria-hidden="true"><use href="#i-chevron"/></svg>
+      </button>
       <div class="win-actions">
-        <button id="btnMic" type="button" class="icon-btn" title="Pausar escucha" aria-label="Pausar escucha" aria-pressed="false">
-          <svg class="ico ico-mic" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10v1a7 7 0 0 0 14 0v-1"/><path d="M12 18v4"/></svg>
-          <svg class="ico ico-mic-off" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 2l20 20"/><path d="M9 9v2a3 3 0 0 0 5.12 2.12"/><path d="M15 9.34V5a3 3 0 0 0-5.68-1.33"/><path d="M19 10v1a7 7 0 0 1-1.1 3.76"/><path d="M5 10v1a7 7 0 0 0 11.47 5.38"/><path d="M12 18v4"/></svg>
-        </button>
-        <button id="btnMode" type="button" class="icon-btn" title="Modo expandido" aria-label="Modo expandido" aria-pressed="false">
-          <svg class="ico ico-expand" viewBox="0 0 24 24" aria-hidden="true"><path d="M15 3h6v6"/><path d="M9 21H3v-6"/><path d="M21 3l-7 7"/><path d="M3 21l7-7"/></svg>
-          <svg class="ico ico-collapse" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 14h6v6"/><path d="M20 10h-6V4"/><path d="M14 10l7-7"/><path d="M3 21l7-7"/></svg>
-        </button>
-        <button id="btnPin" type="button" class="icon-btn" title="Fijar siempre visible" aria-label="Fijar siempre visible" aria-pressed="true">
-          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 17v5"/><path d="M5 17h14v-1.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6h1a2 2 0 0 0 0-4H8a2 2 0 0 0 0 4h1v4.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24z"/></svg>
-        </button>
-        <button id="btnMin" type="button" class="icon-btn" title="Minimizar" aria-label="Minimizar">
-          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/></svg>
-        </button>
-        <button id="btnHide" type="button" class="icon-btn danger" title="Ocultar en la bandeja" aria-label="Ocultar en la bandeja">
-          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
-        </button>
+        <button id="btnActivity" type="button" class="win-btn only-expanded" aria-label="Actividad" title="Actividad" aria-pressed="false"><svg class="ico" aria-hidden="true"><use href="#i-activity"/></svg></button>
+        <button id="btnSettings" type="button" class="win-btn only-expanded" aria-label="Ajustes" title="Ajustes" aria-pressed="false"><svg class="ico" aria-hidden="true"><use href="#i-settings"/></svg></button>
+        <button id="btnMic" type="button" class="win-btn"><svg class="ico" aria-hidden="true"><use href="#i-mic"/></svg></button>
+        <button id="btnMode" type="button" class="win-btn"><svg class="ico" aria-hidden="true"><use href="#i-expand"/></svg></button>
+        <button id="btnMin" type="button" class="win-btn" aria-label="Minimizar" title="Minimizar"><svg class="ico" aria-hidden="true"><use href="#i-minus"/></svg></button>
+        <button id="btnHide" type="button" class="win-btn" aria-label="Ocultar junto al reloj" title="Ocultar junto al reloj"><svg class="ico" aria-hidden="true"><use href="#i-close"/></svg></button>
       </div>
     </header>
 
-    <!-- Avatar + estado + última respuesta -->
-    <section class="hero">
-      <div class="avatar-stage">
-        <div class="halo" aria-hidden="true"></div>
-        <div class="ring ring-base" aria-hidden="true"></div>
-        <div class="ring ring-ripple" aria-hidden="true"></div>
-        <div class="ring ring-ripple ring-ripple-2" aria-hidden="true"></div>
-        <div class="ring ring-action" aria-hidden="true"></div>
-        <div class="orbit" aria-hidden="true"><span class="orbit-dot"></span><span class="orbit-dot orbit-dot-2"></span></div>
-        <div class="sparks" aria-hidden="true"><span class="spark s1">✦</span><span class="spark s2">✧</span><span class="spark s3">✦</span></div>
-        <div class="zzz-wrap" aria-hidden="true"><span class="zzz z1">Z</span><span class="zzz z2">z</span><span class="zzz z3">z</span></div>
-        <button id="avatarBtn" type="button" class="avatar-btn" title="Saludar a EV" aria-label="Saludar a EV">
-          <img class="avatar-img" src="assets/avatar_clean.png" alt="" draggable="false" />
-        </button>
-        <span id="waveHand" class="wave-hand" aria-hidden="true">👋</span>
-        <div class="equalizer" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span><span></span><span></span></div>
-      </div>
-
-      <div class="hero-info">
-        <div class="meta-row">
-          <div class="status-pill">
-            <span class="status-dot" aria-hidden="true"></span>
-            <span id="statusText" aria-live="polite">En espera · Di “Oye EV”</span>
-          </div>
-          <span id="profileChip" class="profile-chip is-empty" title="Ningún perfil activo">Sin perfil</span>
-        </div>
-
-        <div id="activity" class="activity" aria-live="polite">
-          <span class="activity-icon" aria-hidden="true"></span>
-          <span id="activityText" class="activity-text"></span>
-        </div>
-
-        <article class="reply-card" aria-label="Última respuesta de EV">
-          <div class="reply-head">
-            <span class="reply-tag"><span aria-hidden="true">✦</span> EV</span>
-            <span id="replyTool" class="tool-tag" hidden></span>
-            <span id="replyTime" class="reply-time"></span>
-          </div>
-          <p id="replyHeard" class="reply-heard" hidden></p>
-          <div id="replyBody" class="reply-body" aria-live="polite">¡Hola! Estoy lista. Di “Oye EV” o escribe tu instrucción.</div>
-        </article>
-      </div>
-    </section>
-
-    <!-- Acciones rápidas -->
-    <div id="chips" class="chips" role="toolbar" aria-label="Acciones rápidas">
-      <button type="button" class="chip" data-command="pon mi playlist en aleatorio">🎵 Mi playlist</button>
-      <button type="button" class="chip" data-command="abre Gemini">✨ Gemini</button>
-      <button type="button" class="chip" data-command="abre ChatGPT">💬 ChatGPT</button>
-      <button type="button" class="chip" data-prefill="busca el archivo ">📁 Buscar archivo</button>
-      <button type="button" class="chip" data-command="pausa la música">⏸ Pausar música</button>
-    </div>
-
-    <!-- Pestañas (solo modo expandido) -->
-    <nav class="tabs" role="tablist" aria-label="Paneles de EV">
-      <button type="button" class="tab" role="tab" id="tab-conversation" data-tab="conversation" aria-controls="panel-conversation" aria-selected="true">Conversación<span class="tab-dot" hidden></span></button>
-      <button type="button" class="tab" role="tab" id="tab-music" data-tab="music" aria-controls="panel-music" aria-selected="false">Música<span class="tab-dot" hidden></span></button>
-      <button type="button" class="tab" role="tab" id="tab-commands" data-tab="commands" aria-controls="panel-commands" aria-selected="false">Comandos</button>
-    </nav>
-
-    <section class="panels">
-      <!-- Conversación -->
-      <div id="panel-conversation" class="panel panel-conversation" role="tabpanel" aria-labelledby="tab-conversation" data-panel="conversation">
-        <div id="logScroll" class="log-scroll">
-          <div id="logEmpty" class="empty-state">
-            <span class="empty-icon" aria-hidden="true">💬</span>
-            <p>Aún no hay conversación.</p>
-            <p class="muted">Di “Oye EV” o escribe un comando abajo.</p>
-          </div>
-          <div id="logList" class="log-list" aria-live="polite"></div>
-          <div id="typing" class="typing" hidden aria-hidden="true"><span></span><span></span><span></span></div>
-        </div>
-        <button id="jumpBtn" type="button" class="jump-btn" hidden>↓ Mensajes nuevos</button>
-      </div>
-
-      <!-- Música -->
-      <div id="panel-music" class="panel panel-music" role="tabpanel" aria-labelledby="tab-music" data-panel="music" hidden>
-        <div id="npCard" class="np-card" data-platform="none">
-          <div class="np-top">
-            <span class="platform-badge">
-              <svg class="pf-icon pf-spotify" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10" class="pf-fill"/><path class="pf-cut" d="M7 9.6c3.4-1 7.3-.7 10.2 1M7.6 12.7c2.7-.8 5.8-.5 8.1.9M8.2 15.6c2.1-.6 4.4-.4 6.2.7"/></svg>
-              <svg class="pf-icon pf-youtube" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="4" class="pf-fill"/><path class="pf-cut-fill" d="M10 9v6l5-3z"/></svg>
-              <svg class="pf-icon pf-none" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
-              <span id="npPlatform">Música</span>
-            </span>
-            <span id="npState" class="np-state">
-              <span class="np-bars" aria-hidden="true"><span></span><span></span><span></span></span>
-              <span id="npStateText">Sin reproducción</span>
-            </span>
-          </div>
-          <div id="npTitle" class="np-title">No hay nada sonando</div>
-          <div id="npArtist" class="np-artist">Pide “pon mi playlist” o “pon &lt;canción&gt;”.</div>
-
-          <div class="np-controls">
-            <button type="button" class="ctrl-btn" data-command="canción anterior" title="Canción anterior" aria-label="Canción anterior">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path class="fill" d="M19 20 9 12l10-8z"/><path d="M5 19V5"/></svg>
-            </button>
-            <button id="btnPlayPause" type="button" class="ctrl-btn primary" title="Reanudar la música" aria-label="Reanudar la música">
-              <svg class="ico-play" viewBox="0 0 24 24" aria-hidden="true"><path class="fill" d="M8 5v14l11-7z"/></svg>
-              <svg class="ico-pause" viewBox="0 0 24 24" aria-hidden="true"><rect class="fill" x="6" y="5" width="4" height="14" rx="1"/><rect class="fill" x="14" y="5" width="4" height="14" rx="1"/></svg>
-            </button>
-            <button type="button" class="ctrl-btn" data-command="siguiente canción" title="Siguiente canción" aria-label="Siguiente canción">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path class="fill" d="M5 4l10 8-10 8z"/><path d="M19 5v14"/></svg>
-            </button>
-          </div>
-
-          <button id="btnShuffle" type="button" class="shuffle-switch" role="switch" aria-checked="false" title="Activar el aleatorio">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16 3h5v5"/><path d="M4 20 21 3"/><path d="M21 16v5h-5"/><path d="M15 15l6 6"/><path d="M4 4l5 5"/></svg>
-            <span class="shuffle-label">Aleatorio</span>
-            <span id="shuffleState" class="shuffle-state">Desconocido</span>
-            <span class="switch-track" aria-hidden="true"><span class="switch-knob"></span></span>
-          </button>
-        </div>
-
-        <div class="playlist-actions">
-          <button type="button" class="action-card" data-command="pon mi playlist en aleatorio">
-            <span class="action-emoji" aria-hidden="true">🔀</span>
-            <span class="action-title">Mi playlist aleatoria</span>
-          </button>
-          <button type="button" class="action-card" data-command="pon mi playlist en orden">
-            <span class="action-emoji" aria-hidden="true">📜</span>
-            <span class="action-title">Mi playlist en orden</span>
-          </button>
-        </div>
-        <p class="hint">Spotify es la plataforma por defecto. Di “pon &lt;canción&gt; en YouTube” para usar YouTube.</p>
-      </div>
-
-      <!-- Comandos -->
-      <div id="panel-commands" class="panel panel-commands" role="tabpanel" aria-labelledby="tab-commands" data-panel="commands" hidden>
-        <label class="cmd-search">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
-          <input id="cmdSearch" type="search" placeholder="Buscar comando…" autocomplete="off" spellcheck="false" aria-label="Buscar comando" />
-        </label>
-        <div id="cmdList" class="cmd-list"></div>
-        <p id="cmdEmpty" class="cmd-empty" hidden>Sin resultados para esa búsqueda.</p>
-        <p class="hint">Haz clic en un comando para escribirlo abajo. Usa Tab para saltar entre los campos &lt;…&gt;.</p>
-      </div>
-    </section>
-
-    <!-- Entrada de texto -->
-    <div class="composer">
-      <input id="cmdInput" type="text" maxlength="2000" placeholder="Escribe un comando para EV…" autocomplete="off" spellcheck="false" aria-label="Comando para EV" />
-      <button id="btnSend" type="button" class="send-btn" title="Enviar (Enter)" aria-label="Enviar" disabled>
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M22 2 11 13"/><path d="M22 2 15 22l-4-9-9-4z"/></svg>
+    <section class="stage" aria-label="EV">
+      <span id="demoBadge" class="badge" hidden>Demo</span>
+      <button id="avatarBtn" type="button" class="avatar" aria-label="Darle un bocado a EV" title="Darle un bocado a EV">
+        <img id="avatarImg" class="avatar-img" src="assets/orb.png" alt="" draggable="false" />
+        <canvas id="avatarCanvas" class="avatar-canvas" aria-hidden="true"></canvas>
       </button>
+    </section>
+
+    <div class="state-row">
+      <span class="state"><svg class="ico small" aria-hidden="true"><use id="stateIcon" href="#i-ready"/></svg><strong id="stateText">Conectando con EV</strong></span>
+      <span id="stateDetail" class="state-detail"></span>
     </div>
+
+    <section class="reply" aria-label="Última respuesta">
+      <p id="replyText" class="reply-text"></p>
+      <button id="replyMore" type="button" class="link-btn" hidden>Ver completo</button>
+    </section>
+
+    <div class="tabs" role="tablist" aria-label="Secciones">
+      <button type="button" class="tab" role="tab" id="tab-chat" data-tab="chat" aria-controls="panel-chat"><svg class="ico small" aria-hidden="true"><use href="#i-chat"/></svg><span>Chat</span></button>
+      <button type="button" class="tab" role="tab" id="tab-memory" data-tab="memory" aria-controls="panel-memory"><svg class="ico small" aria-hidden="true"><use href="#i-memory"/></svg><span>Memoria</span></button>
+      <button type="button" class="tab" role="tab" id="tab-reminders" data-tab="reminders" aria-controls="panel-reminders"><svg class="ico small" aria-hidden="true"><use href="#i-reminders"/></svg><span>Recordatorios</span></button>
+      <button type="button" class="tab" role="tab" id="tab-notes" data-tab="notes" aria-controls="panel-notes"><svg class="ico small" aria-hidden="true"><use href="#i-notes"/></svg><span>Notas</span></button>
+    </div>
+
+    <main class="panels">
+      <div id="panel-chat" class="panel" role="tabpanel" aria-labelledby="tab-chat" tabindex="-1"></div>
+      <div id="panel-memory" class="panel" role="tabpanel" aria-labelledby="tab-memory" tabindex="-1" hidden></div>
+      <div id="panel-reminders" class="panel" role="tabpanel" aria-labelledby="tab-reminders" tabindex="-1" hidden></div>
+      <div id="panel-notes" class="panel" role="tabpanel" aria-labelledby="tab-notes" tabindex="-1" hidden></div>
+      <section id="panel-activity" class="panel" aria-label="Actividad" tabindex="-1" hidden></section>
+      <section id="panel-settings" class="panel" aria-label="Ajustes" tabindex="-1" hidden></section>
+    </main>
+
+    <section id="music" class="music" aria-label="Música" hidden></section>
+    <p id="notice" class="notice" hidden><svg class="ico small" aria-hidden="true"><use id="noticeIcon" href="#i-alert"/></svg><span id="noticeText"></span></p>
+    <section id="confirm" class="confirm" aria-label="EV necesita tu respuesta" hidden></section>
+
+    <form id="composer" class="composer" autocomplete="off">
+      <button id="btnPalette" type="button" class="icon-btn" aria-label="Buscar una orden (Ctrl+K)" title="Buscar una orden (Ctrl+K)"><svg class="ico" aria-hidden="true"><use href="#i-search"/></svg></button>
+      <input id="input" type="text" maxlength="2000" spellcheck="false" aria-label="Escríbele a EV" placeholder="Escríbele a EV" />
+      <button id="btnStop" type="button" class="icon-btn stop" aria-label="Detener" title="Detener (Esc)" hidden><svg class="ico" aria-hidden="true"><use href="#i-stop"/></svg></button>
+      <button id="btnSend" type="submit" class="icon-btn primary" aria-label="Enviar" title="Enviar (Entrar)" disabled><svg class="ico" aria-hidden="true"><use href="#i-send"/></svg></button>
+    </form>
+
+    <div id="profileMenu" class="menu" role="menu" aria-label="Cambiar de perfil" hidden></div>
+    <div id="palette" class="palette-scrim" hidden></div>
+    <div id="announcer" class="sr-only" role="status"></div>
   </div>
 </body>
 </html>

@@ -1,0 +1,429 @@
+/* Frame of the window: title bar, stage, state, reply, tabs and composer. */
+
+.app {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  overflow: hidden;
+  background: var(--color-bg);
+}
+
+/* A normal browser shows the demo at the real size of the window */
+@media (min-width: 440px) {
+  .demo body {
+    display: grid;
+    place-items: center;
+    background: var(--color-raised);
+  }
+  .demo .app {
+    width: 380px;
+    height: 420px;
+    border-radius: var(--radius-window);
+    box-shadow: var(--shadow-raised);
+  }
+  .demo .app[data-mode="expanded"] {
+    width: 420px;
+    height: min(720px, 100%);
+  }
+}
+
+/* ── Title bar ── */
+.titlebar {
+  flex: none;
+  position: relative;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  height: 44px;
+  padding: 0 var(--space-2) 0 var(--space-3);
+  -webkit-app-region: drag;
+}
+.titlebar button {
+  -webkit-app-region: no-drag;
+}
+.glyph {
+  flex: none;
+  width: 28px;
+  height: 18px;
+  fill: none;
+  stroke-width: 25;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.glyph-e {
+  stroke: var(--color-text);
+}
+.glyph-v {
+  stroke: var(--color-accent);
+}
+.profile-btn {
+  flex: 0 1 auto;
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+  height: var(--target-window);
+  padding: 0 var(--space-1);
+  border-radius: var(--button-radius);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+}
+.profile-btn:hover:enabled {
+  background: var(--color-raised);
+}
+.profile-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.win-actions {
+  flex: none;
+  display: flex;
+  gap: var(--space-2);
+  margin-left: auto;
+}
+[data-mode="compact"] .only-expanded {
+  display: none;
+}
+/* In a narrow window the name matters more than the mark */
+@media (max-width: 400px) {
+  [data-mode="expanded"] .glyph {
+    display: none;
+  }
+}
+
+/* ── Stage ── */
+.stage {
+  position: relative;
+  flex: 1 1 0;
+  display: flex;
+  justify-content: center;
+  min-height: 0;
+  margin-top: -10px; /* The ears may reach the empty middle of the title bar */
+  background: radial-gradient(ellipse 48% 42% at 50% 56%, var(--color-raised), transparent);
+}
+[data-mode="expanded"] .stage {
+  flex: 0 1 184px;
+}
+.stage .badge {
+  position: absolute;
+  top: var(--space-4);
+  left: var(--space-4);
+}
+.avatar {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  border-radius: var(--radius-card);
+}
+.avatar:focus-visible {
+  outline-offset: -3px;
+}
+.avatar-img,
+.avatar-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+.avatar-img {
+  object-fit: contain;
+  object-position: center bottom;
+  transition: opacity var(--time-stage) var(--ease-exit);
+}
+.avatar-canvas {
+  opacity: 0;
+  transition: opacity var(--time-stage) var(--ease-enter);
+}
+.avatar.is-live .avatar-canvas {
+  opacity: 1;
+}
+.avatar.is-live .avatar-img {
+  opacity: 0;
+}
+[data-connection="offline"] .avatar,
+[data-connection="blocked"] .avatar {
+  filter: grayscale(0.55);
+}
+
+/* ── State in words ── */
+.state-row {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  min-height: 28px;
+  padding: 0 var(--space-4);
+  font-size: var(--text-sm);
+}
+.state {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--state-idle);
+}
+.state strong {
+  font-weight: var(--weight-medium);
+}
+.state-detail {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--color-muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+[data-state="idle"] .state strong {
+  color: var(--color-text);
+}
+[data-state="listening"] .state {
+  color: var(--state-listening);
+}
+[data-state="processing"] .state {
+  color: var(--state-processing);
+}
+[data-state="executing"] .state {
+  color: var(--state-executing);
+}
+[data-state="speaking"] .state {
+  color: var(--state-speaking);
+}
+[data-state="paused"] .state {
+  color: var(--state-paused);
+}
+[data-connection="offline"] .state,
+[data-connection="blocked"] .state {
+  color: var(--state-offline);
+}
+[data-connection="connecting"] .state {
+  color: var(--color-muted);
+}
+@media (prefers-reduced-motion: no-preference) {
+  [data-state="processing"] .state .ico,
+  [data-state="listening"] .state .ico {
+    animation: breathe 1.8s var(--ease-move) infinite alternate;
+  }
+}
+@keyframes breathe {
+  to {
+    opacity: 0.45;
+  }
+}
+
+/* ── Short reply, only in the compact window ── */
+.reply {
+  flex: none;
+  padding: var(--space-1) var(--space-6) 0;
+  text-align: center;
+}
+.reply-text {
+  display: -webkit-box;
+  height: calc(var(--text-sm) * 1.45 * 3);
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  color: var(--color-text);
+  font-size: var(--text-sm);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  text-wrap: pretty;
+  user-select: text;
+}
+.reply-text.is-writing {
+  display: block;
+}
+.reply .link-btn {
+  min-height: 24px;
+  font-size: var(--text-xs);
+}
+.is-asking[data-mode="compact"] .reply,
+[data-mode="expanded"][data-connection="online"] .reply {
+  display: none;
+}
+[data-mode="expanded"] .reply-text {
+  height: auto;
+}
+
+/* ── Tabs ── */
+.tabs {
+  container: tabs / inline-size;
+  flex: none;
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-1);
+  padding: var(--space-1) var(--space-3) 0;
+  border-bottom: 1px solid var(--color-divider);
+}
+[data-mode="compact"] .tabs,
+[data-mode="compact"] .panels,
+[data-mode="compact"] .music {
+  display: none;
+}
+.tab {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 0;
+  min-height: var(--target);
+  padding: 0 6px;
+  border-radius: var(--button-radius) var(--button-radius) 0 0;
+  color: var(--tab-fg);
+  font-size: var(--text-sm);
+}
+.tab span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tab:hover {
+  color: var(--color-text);
+}
+.tab:focus-visible {
+  outline-offset: -2px;
+}
+.tab[aria-selected="true"] {
+  color: var(--tab-fg-active);
+  font-weight: var(--weight-medium);
+}
+.tab[aria-selected="true"]::after {
+  content: "";
+  position: absolute;
+  right: 8px;
+  bottom: -1px;
+  left: 8px;
+  height: 2px;
+  background: var(--tab-fg-active);
+}
+.tab[data-unread]::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: var(--radius-pill);
+  background: var(--color-accent);
+}
+
+/* Large text or a narrow window: the icon goes above its word, so no word is cut */
+@container tabs (width < 24rem) {
+  .tab {
+    flex-direction: column;
+    gap: 2px;
+    padding: 6px 2px;
+    font-size: var(--text-xs);
+  }
+  .tab[data-unread]::before {
+    position: absolute;
+    top: 6px;
+    right: calc(50% - 18px);
+  }
+}
+
+/* ── Notice and composer ── */
+.notice {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: var(--space-2) var(--space-3) 0;
+  font-size: var(--text-sm);
+  line-height: var(--leading-tight);
+}
+.notice[data-level="error"] .ico {
+  color: var(--color-danger);
+}
+.notice[data-level="info"] .ico {
+  color: var(--color-ok);
+}
+[data-mode="compact"] .notice {
+  position: absolute;
+  z-index: 3;
+  right: 0;
+  bottom: 60px;
+  left: 0;
+  margin: 0 var(--space-3);
+  padding: var(--space-3);
+  border: 1px solid var(--card-border);
+  border-radius: var(--button-radius);
+  background: var(--color-raised);
+}
+/* Above the question, never on top of its buttons */
+.is-asking[data-mode="compact"] .notice {
+  position: static;
+  margin: var(--space-2) var(--space-3) 0;
+}
+.is-asking[data-mode="compact"] #noticeText {
+  max-height: calc(var(--text-sm) * var(--leading-tight) * 3);
+  overflow-y: auto;
+}
+
+.composer {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  margin: var(--space-2) var(--space-3) var(--space-3);
+  border: 1px solid var(--input-border);
+  border-radius: calc(var(--input-radius) + 3px);
+  background: var(--input-bg);
+  padding: 2px;
+  transition: border-color var(--time-feedback) ease-out;
+}
+.composer:hover {
+  border-color: var(--color-text);
+}
+.composer:focus-within {
+  border-color: var(--color-accent);
+}
+.composer:has(#input:focus-visible) {
+  outline: var(--ring);
+}
+.composer #input {
+  flex: 1 1 0;
+  min-width: 0;
+  height: var(--target);
+  border: 0;
+  background: none;
+  color: var(--input-fg);
+  outline: none;
+  user-select: text;
+}
+.composer #input::placeholder {
+  color: var(--input-placeholder);
+  opacity: 1;
+}
+.composer #input:disabled {
+  opacity: 1;
+}
+.composer .icon-btn {
+  color: var(--color-muted);
+}
+.composer .primary:enabled {
+  color: var(--button-primary-fg);
+}
+.composer .primary:disabled {
+  background: none;
+}
+.composer .stop {
+  background: var(--color-raised);
+  color: var(--color-text);
+}
+
+/* Large text or very small windows: the character yields the room, never the words */
+@media (max-height: 380px) {
+  .stage {
+    display: none;
+  }
+  .app {
+    overflow-y: auto;
+  }
+  .state-row {
+    flex-wrap: wrap;
+  }
+}

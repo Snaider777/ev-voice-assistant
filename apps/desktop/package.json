@@ -1,14 +1,13 @@
 {
   "name": "ev-desktop",
   "version": "0.1.0",
-  "description": "EV Desktop — Electron shell (FASE 7)",
+  "description": "EV Desktop — Electron window",
   "private": true,
   "type": "commonjs",
   "main": "src/main.js",
   "scripts": {
     "dev": "electron .",
-    "start": "electron .",
-    "build": "echo \"Use electron-builder from root\""
+    "start": "electron ."
   },
   "dependencies": {},
   "devDependencies": {

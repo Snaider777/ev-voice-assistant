@@ -39,14 +39,3 @@ export interface WebAIBrowserController extends BrowserController {
   getChatGPTPage(userId: string): Promise<BrowserPageLike>;
   getGeminiPage(userId: string, accountUrl?: string): Promise<BrowserPageLike>;
 }
-
-export async function isCdpAlive(port = 9222): Promise<boolean> {
-  try {
-    const res = await fetch(`http://127.0.0.1:${port}/json/version`, {
-      signal: AbortSignal.timeout(600),
-    });
-    return res.ok;
-  } catch {
-    return false;
-  }
-}

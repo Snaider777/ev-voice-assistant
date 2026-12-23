@@ -37,6 +37,10 @@ export interface BrowserAutomationService {
   click(userId: string, selector: string): Promise<void>;
   fill(userId: string, selector: string, value: string): Promise<void>;
   selectOption(userId: string, selector: string, value: string): Promise<void>;
+  /** Fills fields by their visible name (or selector) and checks each one. */
+  fillForm(userId: string, fields: Record<string, string>): Promise<Array<{ field: string; value: string }>>;
+  /** Sends the form filled with fillForm; throws unless the page confirms it. */
+  submitForm(userId: string): Promise<BrowserPageInfo>;
   scroll(userId: string, deltaY?: number): Promise<void>;
 
   extractLinks(userId: string): Promise<Array<{ text: string; href: string }>>;
@@ -44,13 +48,17 @@ export interface BrowserAutomationService {
 
   getBrowserName(): string;
   playYouTube(userId: string, query: string): Promise<BrowserPageInfo>;
+  /** Returns whether the video is playing afterwards. Throws NO_VIDEO if there is none. */
   togglePlayPauseYouTube(userId: string, play?: boolean): Promise<boolean>;
-  setYouTubeVolume(userId: string, volume: number): Promise<void>;
+  /** Only the video already open; false if there is none. */
+  setYouTubeVolume(userId: string, volume: number): Promise<boolean>;
   inspectYouTube(userId: string): Promise<YouTubeStatusInfo>;
   playYouTubeOption(userId: string, indexOrTitle: number | string): Promise<BrowserPageInfo>;
 
   getChatGPTAdapter?(): import("./adapters/chatgpt.js").ChatGPTAdapter;
   getGeminiAdapter?(): import("./adapters/gemini.js").GeminiAdapter;
+
+  getWhatsApp?(): import("../messaging/types.js").WhatsAppMessenger;
 
   /** Reproductor web de Spotify (sesión del usuario en el navegador). */
   getSpotify?(): import("./spotify.js").SpotifyPlayer;

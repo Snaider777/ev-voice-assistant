@@ -100,7 +100,7 @@ describe("Assistant integration — FASE 1 acceptance §49", () => {
   it("tool execution respects permissions per user", async () => {
     const { assistant, sessions } = makeAssistant();
     await assistant.handleText("EV, soy Alex"); // NORMAL → get_time allowed
-    let res = await assistant.handleText("qué hora es?");
+    const res = await assistant.handleText("qué hora es?");
     expect(res.usedTool).toBe("get_time");
 
     // Add a HIGH risk tool

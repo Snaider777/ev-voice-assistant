@@ -1,4 +1,4 @@
-import type { EVTool, ToolResult } from "./types.js";
+import type { EVTool, ToolContext, ToolResult } from "./types.js";
 
 export class ToolRegistry {
   private tools = new Map<string, EVTool<unknown, unknown>>();
@@ -26,7 +26,7 @@ export class ToolRegistry {
     return this.tools.has(name);
   }
 
-  async execute<I>(name: string, input: I): Promise<ToolResult> {
+  async execute<I>(name: string, input: I, context?: ToolContext): Promise<ToolResult> {
     const tool = this.tools.get(name);
     if (!tool) {
       return {
@@ -50,7 +50,7 @@ export class ToolRegistry {
     }
 
     try {
-      const result = await tool.execute(parsed.data as unknown);
+      const result = await tool.execute(parsed.data as unknown, context);
       return result;
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);

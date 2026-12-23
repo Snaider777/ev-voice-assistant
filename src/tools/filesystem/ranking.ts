@@ -41,6 +41,8 @@ const FILE_WHEN_FOLDER_WANTED_PENALTY = 0.25;
 const FOLDER_HINT_BONUS = 0.05;
 const MAX_RECENCY_BONUS = 0.05;
 const RECENCY_WINDOW_DAYS = 365;
+/** With "el último ...", weaker name matches than this are not worth being newer. */
+const RECENT_SCORE_MARGIN = 0.15;
 const MS_PER_DAY = 86_400_000;
 
 function splitName(file: RankableFile): { stem: string; ext: string } {
@@ -76,10 +78,12 @@ function recencyBonus(modifiedAt: Date | undefined, now: number): number {
 export function scoreFile(file: RankableFile, query: ParsedFileQuery, now: number = Date.now()): number {
   const { stem, ext } = splitName(file);
 
+  // "servidor java" also matches servidor.java: the extension already covers that word.
+  const terms = query.terms.filter((t) => t !== ext.slice(1));
   const nameScore =
-    query.terms.length === 0
+    terms.length === 0
       ? NEUTRAL_NAME_SCORE
-      : FUZZY_WEIGHT * fuzzyScore(query.terms.join(" "), stem) + COVERAGE_WEIGHT * termCoverage(query.terms, stem);
+      : FUZZY_WEIGHT * fuzzyScore(terms.join(" "), stem) + COVERAGE_WEIGHT * termCoverage(terms, stem);
   let score = NAME_WEIGHT * nameScore;
 
   if (query.extensions.length > 0) {
@@ -112,6 +116,10 @@ export function rankCandidates<T extends RankableFile>(
     const score = scoreFile(candidate, query, now);
     if (score >= minScore) ranked.push({ ...candidate, score });
   }
-  ranked.sort((a, b) => b.score - a.score || (b.modifiedAt?.getTime() ?? 0) - (a.modifiedAt?.getTime() ?? 0));
-  return ranked.slice(0, limit);
+  // "el último pdf": among the files that match, the date decides.
+  const newest = (a: RankableFile, b: RankableFile) => (b.modifiedAt?.getTime() ?? 0) - (a.modifiedAt?.getTime() ?? 0);
+  ranked.sort((a, b) => b.score - a.score || newest(a, b));
+  if (!query.recent) return ranked.slice(0, limit);
+  const best = ranked[0]?.score ?? 0;
+  return ranked.filter((r) => r.score >= best - RECENT_SCORE_MARGIN).sort(newest).slice(0, limit);
 }

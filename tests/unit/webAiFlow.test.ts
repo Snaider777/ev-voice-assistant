@@ -1,4 +1,7 @@
-import { describe, it, expect, beforeEach, vi } from "vitest";
+import { describe, it, expect, beforeEach, afterAll } from "vitest";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { Assistant } from "../../src/core/assistant/index.js";
 import { UserRegistry } from "../../src/core/users/registry.js";
 import { createPrimaryProfile } from "../../src/core/users/defaults.js";
@@ -16,6 +19,9 @@ import { PlaywrightBrowserService } from "../../src/tools/browser/playwright.js"
 import { createBrowserTools } from "../../src/tools/browser/tools.js";
 import { createGetTimeTool } from "../../src/tools/builtins.js";
 
+const memoryDir = fs.mkdtempSync(path.join(os.tmpdir(), "ev-test-"));
+afterAll(() => fs.rmSync(memoryDir, { recursive: true, force: true }));
+
 describe("Integración de Gemini y ChatGPT en Brave (Prompt Drafting & Sending)", () => {
   let assistant: Assistant;
   let mockBrowser: MockBrowserService;
@@ -32,7 +38,7 @@ describe("Integración de Gemini y ChatGPT en Brave (Prompt Drafting & Sending)"
     sessions.switchUser("alex");
 
     const pronunciation = new PronunciationDictionary();
-    const memory = new MemoryStore({ basePath: "./data/memory" });
+    const memory = new MemoryStore({ basePath: memoryDir });
     tools = new ToolRegistry();
     const permissions = new PermissionManager();
     const llm = new MockLLMProvider();

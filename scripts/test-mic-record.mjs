@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Test de micrófono real: graba 4s, transcribe con Vosk, sintetiza con edge-tts
+// Test de micrófono real: graba 4s, transcribe con Vosk, responde con la voz de Windows
 import fs from "node:fs";
 
 console.log("=== EV — Test micrófono real (4s) ===\n");

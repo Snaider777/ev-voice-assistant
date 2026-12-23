@@ -15,12 +15,12 @@ import { Allowlist } from "../../src/security/allowlist.js";
 import { createFilesystemTools } from "../../src/tools/filesystem/tools.js";
 import { assertSafeShellTarget, buildExplorerArgs } from "../../src/tools/filesystem/opener.js";
 
-type AnyResult = { success: boolean; data: Record<string, unknown> };
+type AnyResult = { success: boolean; data: Record<string, unknown>; error?: { code: string; message: string } };
 
 describe("filesystem open tools — spawn explorer.exe without a shell", () => {
   let home: string;
   let tools: ReturnType<typeof createFilesystemTools>;
-  const fakeChild = { on: vi.fn(), unref: vi.fn() };
+  const fakeChild = { on: vi.fn(), unref: vi.fn(), pid: 1234 as number | undefined };
 
   const p = (...parts: string[]) => path.join(home, ...parts);
   const run = async (name: string, input: unknown) => (await tools[name]!.execute(input as never)) as unknown as AnyResult;
@@ -83,17 +83,35 @@ describe("filesystem open tools — spawn explorer.exe without a shell", () => {
   });
 
   it("open_file refuses executables and scripts", async () => {
-    await expect(run("open_file", { path: p("Downloads", "instalar.bat") })).rejects.toThrow(/EJECUTABLE_BLOQUEADO/);
+    expect((await run("open_file", { path: p("Downloads", "instalar.bat") })).error?.code).toBe("EJECUTABLE_BLOQUEADO");
     expect(spawnMock).not.toHaveBeenCalled();
   });
 
+  it("open_file refuses scripts, macro files, disk images and unknown types", async () => {
+    for (const name of ["respaldo.py", "tarea.sh", "notas.docm", "disco.iso", "macro.ahk"]) {
+      fs.writeFileSync(p("Downloads", name), "x");
+      expect((await run("open_file", { path: p("Downloads", name) })).error?.code, name).toBe("EJECUTABLE_BLOQUEADO");
+    }
+    fs.writeFileSync(p("Downloads", "algo.zzq"), "x");
+    expect((await run("open_file", { path: p("Downloads", "algo.zzq") })).error?.code).toBe("TIPO_NO_PERMITIDO");
+    // By voice: "abre el script de respaldo" finds respaldo.py but never runs it.
+    expect((await run("open_file", { path: "script de respaldo" })).error?.code).toBe("EJECUTABLE_BLOQUEADO");
+    expect(spawnMock).not.toHaveBeenCalled();
+  });
+
+  it("reports a failure when the Explorer process does not start", async () => {
+    spawnMock.mockReturnValue({ ...fakeChild, pid: undefined });
+    const res = await run("open_file", { path: p("Downloads", "segundo parcial quimica .pdf") });
+    expect(res).toMatchObject({ success: false, error: { code: "NO_SE_PUDO_ABRIR" } });
+  });
+
   it("open_file refuses protected locations inside the root (AppData)", async () => {
-    await expect(run("open_file", { path: p("AppData", "Local", "secreto.pdf") })).rejects.toThrow(/PATH_NOT_ALLOWED/);
+    expect((await run("open_file", { path: p("AppData", "Local", "secreto.pdf") })).error?.code).toBe("PATH_NOT_ALLOWED");
     expect(spawnMock).not.toHaveBeenCalled();
   });
 
   it("open_file reports a missing file without spawning", async () => {
-    await expect(run("open_file", { path: "zzqq archivo inexistente" })).rejects.toThrow(/ARCHIVO_NO_EXISTE/);
+    expect((await run("open_file", { path: "zzqq archivo inexistente" })).error?.code).toBe("ARCHIVO_NO_EXISTE");
     expect(spawnMock).not.toHaveBeenCalled();
   });
 
@@ -121,7 +139,7 @@ describe("filesystem open tools — spawn explorer.exe without a shell", () => {
   });
 
   it("open_user_folder reports unknown folders", async () => {
-    await expect(run("open_user_folder", { folder: "zzqq carpeta inexistente" })).rejects.toThrow(/CARPETA_NO_EXISTE/);
+    expect((await run("open_user_folder", { folder: "zzqq carpeta inexistente" })).error?.code).toBe("CARPETA_NO_EXISTE");
     expect(spawnMock).not.toHaveBeenCalled();
   });
 

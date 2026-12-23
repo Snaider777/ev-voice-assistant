@@ -53,29 +53,18 @@ function makeAssistant() {
 
 describe("FASE 5 — Browser Tasks §27", () => {
   it("messaging draft vs send requires confirmation", async () => {
-    const { assistant, base } = makeAssistant();
+    const { assistant, base, browser, messagingStore } = makeAssistant();
     await assistant.handleText("EV, soy Alex");
     // Draft — LOW, no confirmation needed
-    let res = await assistant.handleText("EV, escribe a Juan: ya terminé el proyecto");
+    const res = await assistant.handleText("EV, escribe a Juan: ya terminé el proyecto");
     expect(res.usedTool).toBe("prepare_message");
     expect(res.text).toContain("¿Quieres que lo envíe?");
-    expect(res.text).toContain("draftId:");
-    const draftId = res.text.match(/draftId:\s*([a-f0-9-]+)/i)?.[1];
-    expect(draftId).toBeDefined();
-
-    // Try to send directly — HIGH should ask confirmation
-    res = await assistant.handleText(`send_message draftId ${draftId}`); // not a direct intent, use confirmation flow via tool
-    // Instead, test via Assistant pending: prepare draft creates preview, but send via tool intent not directly triggered
-    // We test send_message via direct tool intent: simulate user confirming with "sí" after pending
-    // First, trigger send_message via ToolRegistry pending path:
-    // Our Assistant creates pending when send_message is HIGH and ask — need to invoke via detectToolIntent that doesn't exist for send
-    // So we test the pending flow: create pending by calling tool that requires ask
-    // Use a HIGH tool directly via assistant's pending mechanism: we'll call handleText with a message that triggers send_message draft
-    // Simpler: test messagingStore pending directly + assistant confirmation
-    // For this test, we verify draft is isolated and next user cannot send it
+    expect(messagingStore.latestDraft("alex")?.text).toBe("ya terminé el proyecto");
+    expect(browser.whatsAppSent).toEqual([]);
     await assistant.handleText("EV, cambia a Sam");
-    // Sam tries to confirm — should not send Alex's draft
-    // Use direct send via assistant's pending not yet; we test isolation via MessagingStore
+    // Sam's "sí" must not send Alex's draft
+    await assistant.handleText("Sí");
+    expect(browser.whatsAppSent).toEqual([]);
     fs.rmSync(base, { recursive: true, force: true });
   });
 
@@ -83,7 +72,7 @@ describe("FASE 5 — Browser Tasks §27", () => {
     const { assistant, messagingStore, base } = makeAssistant();
     await assistant.handleText("EV, soy Alex");
     let res = await assistant.handleText("EV, escribe a Juan: hola desde EV");
-    const draftId = res.text.match(/draftId:\s*([a-f0-9-]+)/i)?.[1]!;
+    const draftId = messagingStore.latestDraft("alex")!.id;
     expect(draftId).toBeDefined();
     expect(res.text).toContain("¿Quieres que lo envíe?");
 
@@ -112,18 +101,18 @@ describe("FASE 5 — Browser Tasks §27", () => {
   });
 
   it("rejection cancels pending", async () => {
-    const { assistant, base } = makeAssistant();
+    const { assistant, messagingStore, base } = makeAssistant();
     await assistant.handleText("EV, soy Sam");
-    let res = await assistant.handleText("EV, escribe a Juan: mensaje de prueba");
-    const draftId = res.text.match(/draftId:\s*([a-f0-9-]+)/i)?.[1]!;
+    const draftId = messagingStore.createDraft({ to: "Juan", text: "mensaje de prueba", channel: "whatsapp", userId: "sam" }).id;
     (assistant as unknown as { pendingConfirmations: Map<string, unknown> }).pendingConfirmations.set("sam", {
       id: "test-pending2",
       toolName: "send_message",
       args: { draftId },
       message: "¿Lo envío?",
     });
-    res = await assistant.handleText("no");
+    const res = await assistant.handleText("no");
     expect(res.text).toContain("Cancelado");
+    expect(messagingStore.getDraft(draftId)?.status).toBe("draft");
     expect((assistant as unknown as { pendingConfirmations: Map<string, unknown> }).pendingConfirmations.has("sam")).toBe(false);
     fs.rmSync(base, { recursive: true, force: true });
   });
@@ -150,6 +139,7 @@ describe("FASE 5 — Browser Tasks §27", () => {
     expect(tabs.length).toBe(2);
     await assistant.handleText("EV, cambia a Sam");
     await assistant.handleText("EV, abre el navegador");
+    await assistant.handleText("sí");
     tabs = await browser.listTabs("sam");
     expect(tabs.length).toBe(1);
     // Alex tabs unchanged
@@ -161,7 +151,7 @@ describe("FASE 5 — Browser Tasks §27", () => {
     const { assistant, messagingStore, base } = makeAssistant();
     await assistant.handleText("EV, soy Alex");
     const res = await assistant.handleText("EV, escribe a Juan: secreto alex");
-    const draftId = res.text.match(/draftId:\s*([a-f0-9-]+)/i)?.[1]!;
+    const draftId = messagingStore.latestDraft("alex")!.id;
     await assistant.handleText("EV, cambia a Sam");
     expect(messagingStore.getDraftForUser(draftId, "sam")).toBeUndefined();
     expect(messagingStore.getDraftForUser(draftId, "alex")?.text).toBe("secreto alex");

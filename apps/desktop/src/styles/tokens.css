@@ -1,0 +1,187 @@
+/* EV design tokens. Three layers: primitive (raw values) → semantic (purpose, changes with the theme) → component.
+   Components read only semantic or component tokens. tests/unit/designTokens.test.ts checks contrast and loose colours. */
+
+/* ── 1. Primitive ─────────────────────────────────────────────────────────── */
+:root {
+  --night-950: #0d111c;
+  --night-900: #161c2b;
+  --night-800: #1f273a;
+  --night-700: #29334a;
+  --slate-500: #66738c;
+  --slate-400: #7a869c;
+  --slate-600: #4f5b70;
+  --slate-300: #a7b2c6;
+  --ink: #151b29;
+  --mist-0: #ffffff;
+  --mist-50: #f3f5fa;
+  --mist-100: #eef2f9;
+  --mist-200: #e9edf5;
+  --mist-300: #dce2ee;
+  --cyan-200: #86e0ee;
+  --cyan-300: #5fd4e6;
+  --cyan-400: #3fc0d4;
+  --cyan-700: #0b6478;
+  --cyan-800: #084f60;
+  --cyan-900: #063e4b;
+  --cyan-950: #06222a;
+  --peach-300: #f2b391;
+  --peach-800: #94431b;
+  --green-300: #5fd6a0;
+  --green-800: #0f6b45;
+  --amber-300: #f5c56b;
+  --amber-800: #7d5200;
+  --red-300: #ff9a96;
+  --red-600: #c93a3f;
+  --red-700: #b3262c;
+  --red-800: #93191f;
+
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-6: 24px;
+  --space-8: 32px;
+
+  --radius-control: 10px;
+  --radius-card: 16px;
+  --radius-window: 24px;
+  --radius-pill: 999px;
+
+  --font-text: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  --font-display: "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
+  /* rem, so the text follows the zoom and the system text size */
+  --text-xs: 0.75rem;
+  --text-sm: 0.8125rem;
+  --text-md: 0.9375rem;
+  --text-lg: 1.25rem;
+  --leading-tight: 1.25;
+  --leading-body: 1.5;
+  --weight-regular: 400;
+  --weight-medium: 600;
+
+  --icon-sm: 18px;
+  --icon-md: 22px;
+  --icon-stroke: 1.75;
+
+  --time-press: 90ms;
+  --time-feedback: 160ms;
+  --time-panel: 240ms;
+  --time-panel-exit: 170ms;
+  --time-stage: 420ms;
+  --ease-enter: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-exit: cubic-bezier(0.4, 0, 1, 1);
+  --ease-move: cubic-bezier(0.65, 0, 0.35, 1);
+
+  --target: 44px;
+  --target-window: 32px;
+}
+
+/* ── 2. Semantic ──────────────────────────────────────────────────────────── */
+:root,
+[data-theme="dark"] {
+  color-scheme: dark;
+  --color-bg: var(--night-950);
+  --color-surface: var(--night-900);
+  --color-raised: var(--night-800);
+  --color-raised-hover: var(--night-700);
+  --color-text: var(--mist-100);
+  --color-muted: var(--slate-300);
+  --color-control: var(--slate-500);
+  --color-divider: var(--night-700);
+  --color-accent: var(--cyan-300);
+  --color-accent-hover: var(--cyan-200);
+  --color-accent-active: var(--cyan-400);
+  --color-on-accent: var(--cyan-950);
+  --color-warm: var(--peach-300);
+  --color-ok: var(--green-300);
+  --color-warn: var(--amber-300);
+  --color-danger: var(--red-300);
+  --color-danger-fill: var(--red-600);
+  --color-danger-fill-hover: var(--red-700);
+  --color-on-danger: var(--mist-0);
+  --color-scrim: rgb(5 8 15 / 0.72);
+  --shadow-raised: 0 8px 24px rgb(0 0 0 / 0.38);
+}
+
+[data-theme="light"] {
+  color-scheme: light;
+  --color-bg: var(--mist-50);
+  --color-surface: var(--mist-0);
+  --color-raised: var(--mist-200);
+  --color-raised-hover: var(--mist-300);
+  --color-text: var(--ink);
+  --color-muted: var(--slate-600);
+  --color-control: var(--slate-400);
+  --color-divider: var(--mist-300);
+  --color-accent: var(--cyan-700);
+  --color-accent-hover: var(--cyan-800);
+  --color-accent-active: var(--cyan-900);
+  --color-on-accent: var(--mist-0);
+  --color-warm: var(--peach-800);
+  --color-ok: var(--green-800);
+  --color-warn: var(--amber-800);
+  --color-danger: var(--red-700);
+  --color-danger-fill: var(--red-700);
+  --color-danger-fill-hover: var(--red-800);
+  --color-on-danger: var(--mist-0);
+  --color-scrim: rgb(21 27 41 / 0.45);
+  --shadow-raised: 0 8px 24px rgb(21 27 41 / 0.14);
+}
+
+/* ── 3. Component ─────────────────────────────────────────────────────────── */
+:root,
+[data-theme] {
+  --ring: 2px solid var(--color-accent);
+  --ring-offset: 2px;
+
+  --button-bg: var(--color-raised);
+  --button-bg-hover: var(--color-raised-hover);
+  --button-fg: var(--color-text);
+  --button-border: var(--color-control);
+  --button-primary-bg: var(--color-accent);
+  --button-primary-bg-hover: var(--color-accent-hover);
+  --button-primary-bg-active: var(--color-accent-active);
+  --button-primary-fg: var(--color-on-accent);
+  --button-danger-bg: var(--color-danger-fill);
+  --button-danger-bg-hover: var(--color-danger-fill-hover);
+  --button-danger-fg: var(--color-on-danger);
+  --button-radius: var(--radius-control);
+  --button-height: var(--target);
+
+  --input-bg: var(--color-surface);
+  --input-fg: var(--color-text);
+  --input-placeholder: var(--color-muted);
+  --input-border: var(--color-control);
+  --input-radius: var(--radius-control);
+
+  --card-bg: var(--color-surface);
+  --card-fg: var(--color-text);
+  --card-border: var(--color-divider);
+  --card-radius: var(--radius-card);
+  --card-padding: var(--space-4);
+
+  --bubble-user-bg: var(--color-raised);
+  --bubble-user-fg: var(--color-text);
+  --bubble-ev-fg: var(--color-text);
+  --confirm-bg: var(--color-raised);
+  --confirm-fg: var(--color-text);
+  --confirm-timer: var(--color-warn);
+
+  --tab-fg: var(--color-muted);
+  --tab-fg-active: var(--color-accent);
+  --state-idle: var(--color-muted);
+  --state-listening: var(--color-ok);
+  --state-processing: var(--color-warn);
+  --state-executing: var(--color-accent);
+  --state-speaking: var(--color-warm);
+  --state-paused: var(--color-muted);
+  --state-offline: var(--color-danger);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --time-panel: 1ms;
+    --time-panel-exit: 1ms;
+    --time-stage: 1ms;
+  }
+}

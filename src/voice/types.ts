@@ -2,7 +2,7 @@
  * Voice states §18 + §52
  * Visual indicator: listening, processing, speaking, idle (§18)
  */
-export const VoiceStateValues = ["idle", "listening", "processing", "speaking", "executing"] as const;
+export const VoiceStateValues = ["idle", "listening", "processing", "speaking", "executing", "paused"] as const;
 export type VoiceState = (typeof VoiceStateValues)[number];
 
 export interface VoiceStatus {

@@ -1,28 +1,39 @@
 import { describe, it, expect } from "vitest";
-import { Planner } from "../../src/core/planner/planner.js";
+import { parseResearchGoal, Planner } from "../../src/core/planner/planner.js";
+
+const planner = new Planner();
+const shape = (goal: string) => planner.plan(goal)?.steps.map((s) => (s.kind === "tool" ? (s.args as { query: string }).query : s.kind)) ?? null;
 
 describe("Planner §36", () => {
-  it("detects multi-step for laptops example", () => {
-    const p = new Planner();
-    const goal = "EV, investiga tres laptops para programación, compara precios y déjame abiertas las páginas.";
-    expect(p.isMultiStep(goal)).toBe(true);
-    const plan = p.plan(goal, "alex");
-    expect(plan.steps.length).toBe(4);
-    expect(plan.steps[0]!.tool).toBe("web_search");
-    expect(plan.steps[2]!.tool).toBe("browser_search");
+  it("turns the request into searches, a comparison and the pages", () => {
+    expect(shape("EV, investiga tres laptops para programación, compara precios y déjame abiertas las páginas.")).toEqual([
+      "laptops para programación",
+      "precios laptops para programación",
+      "compare",
+      "open_sources",
+    ]);
+    expect(parseResearchGoal("investiga tres laptops para programación, compara precios y déjame abiertas las páginas")!.count).toBe(3);
   });
 
-  it("single step for simple", () => {
-    const p = new Planner();
-    const goal = "hola EV, ¿cómo estás?";
-    expect(p.isMultiStep(goal)).toBe(false);
-    const plan = p.plan(goal, "alex");
-    expect(plan.steps.length).toBe(1);
+  it("uses what the user asked for, never a fixed topic", () => {
+    expect(shape("investiga React, Vue y Svelte y compáralos")).toEqual(["React", "Vue", "Svelte", "compare"]);
+    expect(shape("compara los precios de iPhone 17 y Galaxy S26")).toEqual(["iPhone 17 precios", "Galaxy S26 precios", "compare"]);
+    expect(shape("busca hoteles en Madrid y déjame abiertas las páginas")).toEqual(["hoteles en Madrid", "open_sources"]);
+    expect(shape("busca recetas de pan y abre la primera")).toEqual(["recetas de pan", "open_sources"]);
+    expect(shape("investiga laptops para estudiar y trabajar, compara precios")![0]).toBe("laptops para estudiar y trabajar");
   });
 
-  it("shopping research generates 3 steps", () => {
-    const p = new Planner();
-    const plan = p.plan("investiga tres opciones y compáralas", "sam");
-    expect(plan.steps.length).toBe(3);
+  it("leaves everything else to the model", () => {
+    for (const text of [
+      "hola EV, ¿cómo estás?",
+      "investiga energía solar",
+      "compara Docker con Kubernetes",
+      "investiga tres opciones y compáralas", // three options of what?
+      "¿cómo comparo dos archivos en Linux?",
+      "abre las páginas de ayer",
+    ]) {
+      expect(planner.isMultiStep(text), text).toBe(false);
+      expect(planner.plan(text), text).toBeNull();
+    }
   });
 });

@@ -15,6 +15,10 @@ export interface SynthesisResult {
   text: string; // text that was spoken (after pronunciation)
   duration: number; // seconds
   voice: string;
+  /** True when the provider already sent it to the speakers. */
+  played?: boolean;
+  /** True when stop() cut it, before or during playback. */
+  cancelled?: boolean;
 }
 
 export interface TextToSpeechProvider {
@@ -22,5 +26,6 @@ export interface TextToSpeechProvider {
   synthesize(text: string, options?: TTSOptions): Promise<SynthesisResult>;
   /** Stream not required for FASE 2 but interface ready (§20) */
   synthesizeStream?(text: string, options?: TTSOptions): AsyncIterable<Uint8Array>;
+  /** Cancels synthesis and playback. Resolves when the audio has really ended. */
   stop?(): Promise<void>;
 }

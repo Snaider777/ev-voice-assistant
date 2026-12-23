@@ -104,7 +104,7 @@ export function createMessagingTools(store: MessagingStore, browser?: BrowserAut
     name: "fill_form",
     description:
       "Rellena campos del formulario abierto en el navegador, sin enviarlo. `fields` usa como clave el nombre visible de cada campo (p. ej. \"Correo\") y como valor lo que el usuario dictó. No inventes datos: pregunta los que falten.",
-    inputSchema: z.object({ fields: z.record(z.string()).refine((f) => Object.keys(f).length > 0, "Falta al menos un campo") }),
+    inputSchema: z.object({ fields: z.record(z.string(), z.string()).refine((f) => Object.keys(f).length > 0, "Falta al menos un campo") }),
     riskLevel: "MEDIUM",
     confirmation: (input) => `Voy a rellenar ${Object.entries(input.fields).map(([k, v]) => `${k}: "${v}"`).join(", ")}. ¿Lo hago?`,
     describe: (out) => `Rellené ${out.filled.map((f) => f.field).join(", ")}. No he enviado el formulario; ¿quieres que lo envíe?`,

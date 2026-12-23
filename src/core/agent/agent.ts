@@ -140,7 +140,7 @@ export class Agent {
         ? "allow"
         : "ask";
     if (decision === "deny") return fail(step, "Eso no está permitido en tu perfil.");
-    if (decision === "ask" && !step.approved) {
+    if ((decision === "ask" || tool.mustAsk?.(call.args)) && !step.approved) {
       step.status = "waiting_confirmation";
       step.message = tool.confirmation?.(call.args) ?? `Voy a ${step.title.charAt(0).toLowerCase()}${step.title.slice(1)}. ¿Sigo?`;
       return step.status;

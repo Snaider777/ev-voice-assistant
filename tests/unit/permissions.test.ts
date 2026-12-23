@@ -1,3 +1,6 @@
+import { createSecondaryProfile } from "../../src/core/users/defaults.js";
+import { UserRegistry } from "../../src/core/users/registry.js";
+import { fakeTool, testAssistant } from "../helpers/testAssistant.js";
 import { describe, it, expect } from "vitest";
 import { PermissionManager } from "../../src/core/permissions/manager.js";
 import type { RiskLevel, PermissionMode } from "../../src/core/permissions/types.js";
@@ -40,5 +43,20 @@ describe("PermissionManager", () => {
     expect(pm.requiresConfirmation("CRITICAL", { mode: "AUTONOMOUS" })).toBe(true);
     expect(pm.isDenied("CRITICAL", { mode: "SAFE" })).toBe(true);
     expect(pm.isDenied("CRITICAL", { mode: "AUTONOMOUS" })).toBe(false);
+  });
+});
+
+describe("a tool that must be asked about", () => {
+  it.each([[true, "¿Lo hago?", 0], [false, "git_commit listo.", 1]])("in AUTONOMOUS, mustAsk %s", async (risky, answer, calls) => {
+    const commit = fakeTool("git_commit", { risk: "MEDIUM", confirmation: "Incluye claves. ¿Lo hago?" });
+    commit.tool.mustAsk = () => risky;
+    const users = new UserRegistry();
+    users.register({ ...createSecondaryProfile(), permissions: { mode: "AUTONOMOUS" } });
+    const { assistant, cleanup } = testAssistant({ toolList: [commit], user: "sam", users });
+    expect((await assistant.handleText("haz un commit con el mensaje prueba")).text).toContain(answer);
+    expect(commit.calls).toHaveLength(calls);
+    if (risky) await assistant.handleText("sí");
+    expect(commit.calls).toHaveLength(1);
+    cleanup();
   });
 });

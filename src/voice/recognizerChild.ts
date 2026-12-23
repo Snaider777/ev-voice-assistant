@@ -18,6 +18,8 @@ process.on("message", (request: RecognizerRequest) => {
   if (request.type === "reset") {
     epoch = request.epoch;
     loop?.reset();
+  } else if (request.type === "check") {
+    send({ type: "alive" });
   } else {
     speaking = request.speaking;
     loop?.handleAudio(request.chunk);

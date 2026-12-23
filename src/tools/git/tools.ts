@@ -82,6 +82,7 @@ export function createGitTools(allowlist: Allowlist, options: GitToolsOptions = 
     description: "Cambia a una rama existente sin descartar cambios sin guardar (MEDIUM)",
     inputSchema: z.object({ branch: z.string().min(1), repoPath: z.string().optional() }),
     riskLevel: "MEDIUM",
+    mustAsk: (input) => warnings(input.repoPath, "switch") !== "",
     confirmation: (input) => `Voy a cambiar a la rama "${input.branch}"${where(input.repoPath)}.${warnings(input.repoPath, "switch")} ¿Cambio?`,
     describe: (out) => (out.output.startsWith("Ya estabas") ? out.output : `Listo, ahora estás en la rama ${out.branch}.`),
     execute: guarded("git_checkout", async (input) => gitService.checkoutBranch(repo(input.repoPath), input.branch)),
@@ -92,6 +93,7 @@ export function createGitTools(allowlist: Allowlist, options: GitToolsOptions = 
     description: "Descarga los commits remotos si la rama puede avanzar sin mezclas (MEDIUM)",
     inputSchema: z.object({ repoPath: z.string().optional() }),
     riskLevel: "MEDIUM",
+    mustAsk: (input) => warnings(input.repoPath, "pull") !== "",
     confirmation: (input) => `Voy a bajar los cambios remotos del repositorio${where(input.repoPath)}.${warnings(input.repoPath, "pull")} ¿Los bajo?`,
     describe: (out) => `${out.output}.`,
     execute: guarded("git_pull", async (input) => ({ output: await gitService.pull(repo(input.repoPath)) })),
@@ -115,6 +117,7 @@ export function createGitTools(allowlist: Allowlist, options: GitToolsOptions = 
       push: z.boolean().optional(),
     }),
     riskLevel: "MEDIUM",
+    mustAsk: (input) => warnings(input.repoPath, input.push ? "push" : "commit") !== "",
     confirmation: (input) =>
       `Voy a guardar todos los cambios${where(input.repoPath)} en un commit con el mensaje "${input.message}"${input.push ? " y a subirlo al servidor remoto" : ""}.${warnings(input.repoPath, input.push ? "push" : "commit")} ¿Lo hago?`,
     describe: (out) => {

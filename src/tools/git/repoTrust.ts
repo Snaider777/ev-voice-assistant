@@ -79,8 +79,13 @@ function refuse(repoPath: string, reason: string, details?: unknown): never {
 
 /** Refuses a repository that keeps a part in another computer: git would connect as soon as it starts, whatever the command. */
 export function assertLocal(repoPath: string): void {
-  const [start = repoPath, ...parents] = upwards(repoPath);
-  if (isNetworkPath(start)) return; // a folder of the user in a network drive
+  const all = upwards(repoPath);
+  if (isNetworkPath(all[0] ?? repoPath)) return; // a folder of the user in a network drive
+  if (all.some(networkCheck())) refuse(repoPath, "usa archivos de otra computadora");
+}
+
+/** Whether git, on reaching a folder, would go on in another computer. */
+function networkCheck(): (dir: string) => boolean {
   const seen = new Set<string>();
   const leavesThisPc = (dir: string): boolean => {
     if (seen.has(dir)) return false;
@@ -90,7 +95,39 @@ export function assertLocal(repoPath: string): void {
       pointers(dir, file).some((target) => isNetworkPath(target) || target.startsWith('"') || leavesThisPc(path.resolve(dir, base, target)));
     return follow(".", ".git") || follow(".", "commondir") || follow("objects", "objects/info/alternates") || follow(".", "info/alternates");
   };
-  if ([start, ...parents].some((dir) => leavesThisPc(dir) || leavesThisPc(path.join(dir, ".git")))) refuse(repoPath, "usa archivos de otra computadora");
+  return (dir) => leavesThisPc(dir) || leavesThisPc(path.join(dir, ".git"));
+}
+
+/** Folders between two pauses of the walk below. */
+const WALK_STEP = 200;
+
+/**
+ * Same check for the folders inside the project: looking for changes, git opens every repository it finds there.
+ * It is a generator so that who calls decides how long to wait and when to let EV do other things.
+ * `ignored` says which of the given folders git will not enter; it is asked only about node_modules, by far the largest.
+ */
+export function* checkNested(repoPath: string, ignored: (dirs: string[]) => Set<string>): Generator<void, void, void> {
+  const [start = repoPath] = upwards(repoPath);
+  if (isNetworkPath(start)) return;
+  const leaves = networkCheck();
+  const root = findRepository(start)?.project ?? start;
+  const packages: string[] = [];
+  let visited = 0;
+  const walk = function* (pending: string[], skipPackages: boolean): Generator<void, void, void> {
+    for (let dir = pending.pop(); dir !== undefined; dir = pending.pop()) {
+      const inside = entries(dir);
+      if (dir !== root && inside.some((e) => e.name.toLowerCase() === ".git") && leaves(dir)) refuse(repoPath, "usa archivos de otra computadora");
+      for (const entry of inside) {
+        if (!entry.isDirectory() || entry.name.toLowerCase() === ".git") continue; // git does not follow links
+        (skipPackages && entry.name === "node_modules" ? packages : pending).push(path.join(dir, entry.name));
+      }
+      if (++visited % WALK_STEP === 0) yield;
+    }
+  };
+  yield* walk([root], true);
+  if (packages.length === 0) return;
+  const skipped = ignored(packages);
+  yield* walk(packages.filter((dir) => !skipped.has(dir)), false);
 }
 
 function isGitFolder(dir: string): boolean {

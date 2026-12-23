@@ -31,6 +31,17 @@ describe("Agent §36 §37", () => {
     expect(() => agent.approve(task.taskId, "alex")).toThrow(/FORBIDDEN/);
   });
 
+  it("a tool can ask even in AUTONOMOUS", async () => {
+    const commit = fakeTool("git_commit", { risk: "MEDIUM", confirmation: "Incluye claves. ¿Lo hago?" });
+    commit.tool.mustAsk = () => true;
+    const agent = setup(commit);
+    const { taskId } = agent.createTask("sam", { goal: "x", steps: [step("git_commit")] });
+    expect((await agent.execute(taskId, { permissions: { mode: "AUTONOMOUS" } })).status).toBe("waiting_confirmation");
+    expect(commit.calls).toHaveLength(0);
+    agent.approve(taskId, "sam");
+    expect((await agent.execute(taskId, { permissions: { mode: "AUTONOMOUS" } })).status).toBe("completed");
+  });
+
   it("repeats a failed read, but never an action", async () => {
     let reads = 0;
     const read = fakeTool("read", { risk: "READ_ONLY", result: () => (++reads < 2 ? failed("x") : { success: true, tool: "read", data: {} }) });

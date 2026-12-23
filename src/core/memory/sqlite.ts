@@ -2,7 +2,7 @@ import fs from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { BaseMemoryStore, type BaseMemoryOptions } from "./base.js";
-import { readJsonEntries, setAside, toEntry, writeFileAtomic } from "./files.js";
+import { readJsonEntries, readPending, setAside, writePending, toEntry, writeFileAtomic } from "./files.js";
 import type { MemoryEntry, OwnerType } from "./types.js";
 
 export interface SQLiteMemoryStoreOptions extends BaseMemoryOptions {
@@ -79,7 +79,10 @@ export class SQLiteMemoryStore extends BaseMemoryStore {
       this.db = opened.db;
       for (const e of opened.entries) this.entries.set(e.id, e);
       // A database that could be read is the truth even when it is empty: the JSON files may keep what was deleted
-      if (opened.existed) return this.refreshCopies().catch(() => {});
+      if (opened.existed) {
+        await this.applyPending();
+        return this.refreshCopies().catch(() => {});
+      }
     }
     // New or rebuilt database: take what the JSON files have
     const saved = await readJsonEntries(this.basePath);
@@ -88,6 +91,26 @@ export class SQLiteMemoryStore extends BaseMemoryStore {
       this.put(e);
     }
     if (this.db && saved.length > 0) await writeFileAtomic(this.dbFile, this.db.export());
+    if (this.db) await writePending(this.basePath, null); // everything has just been read
+  }
+
+  /** Brings into the database what was saved or deleted while sql.js could not be used. */
+  private async applyPending(): Promise<void> {
+    const pending = await readPending(this.basePath);
+    if (!pending) return;
+    for (const e of await readJsonEntries(this.basePath)) {
+      if (!pending.saved.includes(e.id)) continue; // only those: the file may keep what was deleted
+      this.entries.set(e.id, e);
+      this.put(e);
+    }
+    for (const id of pending.removed) this.remove(id);
+    await writeFileAtomic(this.dbFile, this.db!.export());
+    await writePending(this.basePath, null);
+  }
+
+  private remove(id: string): void {
+    this.entries.delete(id);
+    this.db?.run("DELETE FROM memories WHERE id = ?", [id]);
   }
 
   /** sql.js only notices a damaged file when it reads it, so opening includes the first query. */
@@ -134,9 +157,18 @@ export class SQLiteMemoryStore extends BaseMemoryStore {
   }
 
   protected async save(change: { put?: MemoryEntry; remove?: MemoryEntry[] }, owner: Owner): Promise<void> {
-    if (!this.db) return this.writeJson(owner);
+    if (!this.db) {
+      await this.writeJson(owner);
+      if (!fs.existsSync(this.dbFile)) return; // a new database takes everything
+      const { saved, removed } = (await readPending(this.basePath)) ?? { saved: [], removed: [] };
+      const gone = (change.remove ?? []).map((e) => e.id);
+      return writePending(this.basePath, {
+        saved: [...saved.filter((id) => !gone.includes(id)), ...(change.put ? [change.put.id] : [])],
+        removed: [...removed, ...gone],
+      });
+    }
     if (change.put) this.put(change.put);
-    for (const e of change.remove ?? []) this.db.run("DELETE FROM memories WHERE id = ?", [e.id]);
+    for (const e of change.remove ?? []) this.remove(e.id);
     await writeFileAtomic(this.dbFile, this.db.export());
     this.markLate(owner);
     await this.writeLateCopies();

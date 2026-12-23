@@ -6,12 +6,15 @@ import { fileURLToPath } from "node:url";
 export type RecognizerRequest =
   | { type: "audio"; chunk: Uint8Array; speaking: boolean }
   /** Forget what was heard. Later answers carry this epoch, so the ones from before can be told apart. */
-  | { type: "reset"; epoch: number };
+  | { type: "reset"; epoch: number }
+  /** Answered with "alive" when its turn comes, after the audio sent before. */
+  | { type: "check" };
 
 /** Recognizer → EV. */
 export type RecognizerMessage =
   | { type: "ready" }
   | { type: "failed"; error: string }
+  | { type: "alive" }
   | { type: "partial"; text: string; epoch: number }
   | { type: "utterance"; text: string; audio: Uint8Array | undefined; overlapped: boolean; epoch: number };
 
@@ -29,10 +32,15 @@ export interface RecognizerProcessOptions extends RecognizerEvents {
   forkImpl?: typeof fork;
   maxRestarts?: number;
   restartMs?: number;
+  /** Time between checks that the process still answers. */
+  checkMs?: number;
 }
 
 /** After working this long, a crash is a new problem and not a loop. */
 const HEALTHY_MS = 10 * 60_000;
+
+/** Checks without an answer that mean it hung. Counted, not timed: the clock also runs while the PC sleeps. */
+const MAX_UNANSWERED = 6;
 
 /** Next to this file, .ts under tsx and .js in dist. */
 const CHILD_FILE = fileURLToPath(new URL(`./recognizerChild${path.extname(fileURLToPath(import.meta.url))}`, import.meta.url));
@@ -49,6 +57,8 @@ export class RecognizerProcess {
   private restarts = 0;
   private readyAt = 0;
   private restartTimer: NodeJS.Timeout | null = null;
+  private checkTimer: NodeJS.Timeout | null = null;
+  private unanswered = 0;
 
   constructor(private readonly opts: RecognizerProcessOptions) {}
 
@@ -76,6 +86,7 @@ export class RecognizerProcess {
   stop(): void {
     this.stopped = true;
     this.ready = false;
+    this.stopChecks();
     if (this.restartTimer) clearTimeout(this.restartTimer);
     this.restartTimer = null;
     this.child?.kill();
@@ -92,6 +103,7 @@ export class RecognizerProcess {
         reject(new Error(`VOSK_LOAD_FAILED: ${reason}`));
         if (this.child !== child) return; // stopped, or "error" and "exit" both arrived
         this.child = null;
+        this.stopChecks();
         const wasReady = this.ready;
         this.ready = false;
         if (!wasReady) return;
@@ -100,15 +112,17 @@ export class RecognizerProcess {
       };
       child.on("message", (message) => {
         if (this.child !== child) return;
+        this.unanswered = 0;
         const m = message as RecognizerMessage;
         if (m.type === "ready") {
           this.ready = true;
           this.readyAt = Date.now();
           this.send({ type: "reset", epoch: this.epoch });
+          this.startChecks(child, ended);
           resolve();
         } else if (m.type === "failed") {
           reject(new Error(m.error));
-        } else if (m.epoch === this.epoch) {
+        } else if (m.type !== "alive" && m.epoch === this.epoch) {
           if (m.type === "partial") this.opts.onPartial(m.text);
           else this.opts.onUtterance(m.text, m.audio && Buffer.from(m.audio), m.overlapped);
         }
@@ -116,6 +130,27 @@ export class RecognizerProcess {
       child.on("error", (e) => ended(e.message));
       child.on("exit", (code) => ended(`el proceso de reconocimiento se cerró (código ${code ?? "ninguno"})`));
     });
+  }
+
+  /** A process that hangs never emits "exit": without this, EV would stay deaf and say that it is listening. */
+  private startChecks(child: ChildProcess, ended: (reason: string) => void): void {
+    this.stopChecks();
+    this.checkTimer = setInterval(() => {
+      if (this.unanswered >= MAX_UNANSWERED) {
+        ended("el proceso de reconocimiento dejó de responder");
+        child.kill("SIGKILL");
+        return;
+      }
+      this.unanswered++;
+      this.send({ type: "check" });
+    }, this.opts.checkMs ?? 10_000);
+    this.checkTimer.unref();
+  }
+
+  private stopChecks(): void {
+    if (this.checkTimer) clearInterval(this.checkTimer);
+    this.checkTimer = null;
+    this.unanswered = 0;
   }
 
   private restart(reason: string): void {

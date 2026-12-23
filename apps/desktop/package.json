@@ -7,10 +7,10 @@
   "main": "src/main.js",
   "scripts": {
     "dev": "electron .",
-    "start": "electron ."
+    "start": "electron .",
+    "postinstall": "install-electron"
   },
-  "dependencies": {},
   "devDependencies": {
-    "electron": "^30.0.0"
+    "electron": "^45.8.2"
   }
 }

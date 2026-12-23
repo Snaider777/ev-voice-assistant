@@ -121,6 +121,34 @@ describe("Git con proyectos de otras personas", { timeout: 60_000 }, () => {
     expect(await code("git_status")).toBe("OK");
   });
 
+  it("no sigue un repositorio de adentro que lleva a otra computadora", async () => {
+    const other = "//ev-no-existe.invalid/x/.git";
+    write("a.txt", "dos");
+    expect(await code("git_status")).toBe("OK");
+    write("libs/uno/.git", `gitdir: ${other}`);
+    for (const name of ["git_status", "git_suggest_commit"]) expect(await code(name), name).toBe("REPOSITORIO_CON_COMANDOS");
+    expect(await code("git_commit", { message: "x" })).toBe("REPOSITORIO_CON_COMANDOS");
+    remove(path.join(repo, "libs"));
+    write("libs/dos/.git/commondir", other);
+    expect(await code("git_status")).toBe("REPOSITORIO_CON_COMANDOS");
+    remove(path.join(repo, "libs"));
+    // node_modules only counts when git would enter it
+    write("web/node_modules/paquete/.git", `gitdir: ${other}`);
+    expect(await code("git_status")).toBe("REPOSITORIO_CON_COMANDOS");
+    write(".gitignore", "node_modules");
+    expect(await code("git_status")).toBe("OK");
+  });
+
+  it("pide permiso siempre que haya algo que advertir, y no por lo demás", () => {
+    const mustAsk = (name: string) => tools[name]!.mustAsk!({ repoPath: repo, message: "x", branch: "main" });
+    write("a.txt", "dos");
+    expect(["git_commit", "git_checkout", "git_pull"].map(mustAsk)).toEqual([false, false, false]);
+    write("mis claves.docx", "x");
+    expect(mustAsk("git_commit")).toBe(true);
+    write(".git/hooks/post-checkout", "x");
+    expect(["git_checkout", "git_pull"].map(mustAsk)).toEqual([true, true]);
+  });
+
   it("tampoco ejecuta lo que trae un submódulo", async () => {
     const sub = path.join(repo, "libs", "sub");
     createRepo(sub);

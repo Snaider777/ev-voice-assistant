@@ -61,7 +61,15 @@ export class ToolRunner {
 
   needsPermission(name: string, args: unknown, turn: Turn, options: GateOptions = {}): boolean {
     const tool = this.deps.tools.get(name);
-    return tool !== undefined && this.deps.gate.decide(tool.riskLevel, turn, { ...options, unknownAddress: this.contactsUnknown(tool, args, turn) }) === "ask";
+    return tool !== undefined && this.deps.gate.decide(tool.riskLevel, turn, this.gateOptions(tool, args, turn, options)) === "ask";
+  }
+
+  private gateOptions(tool: EVTool, args: unknown, turn: Turn, options: GateOptions): GateOptions {
+    const all = { mustAsk: options.mustAsk, unknownAddress: this.contactsUnknown(tool, args, turn) };
+    // The tool looks at the disk to answer, so it is only asked when the profile would let the call through
+    if (!tool.mustAsk || this.deps.gate.decide(tool.riskLevel, turn, all) !== "allow") return all;
+    const input = tool.inputSchema.safeParse(args);
+    return input.success && tool.mustAsk(input.data) ? { ...all, mustAsk: true } : all;
   }
 
   /** True when the call contacts an address that neither the user nor a search gave: it could carry data out (§53). */
@@ -91,7 +99,7 @@ export class ToolRunner {
         },
       },
       turn,
-      { mustAsk: options.mustAsk, unknownAddress: this.contactsUnknown(tool, input.data, turn) },
+      this.gateOptions(tool, input.data, turn, options),
     );
     return { ...done, ...(result ? { result } : {}) };
   }

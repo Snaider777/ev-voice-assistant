@@ -6,8 +6,13 @@ import { RecognizerProcess, type RecognizerMessage, type RecognizerRequest } fro
 class FakeChild extends EventEmitter {
   connected = true;
   sent: RecognizerRequest[] = [];
+  hung = false;
   kill = vi.fn(() => { this.exit(null); return true; });
-  send(message: RecognizerRequest) { this.sent.push(message); return true; }
+  send(message: RecognizerRequest) {
+    if (message.type !== "check") this.sent.push(message);
+    else if (!this.hung) this.say({ type: "alive" });
+    return true;
+  }
   say(message: RecognizerMessage) { this.emit("message", message); }
   exit(code: number | null) {
     if (!this.connected) return;
@@ -102,6 +107,25 @@ describe("RecognizerProcess", () => {
     await vi.advanceTimersByTimeAsync(1000);
     expect(t.children).toHaveLength(3);
     expect(t.onDown.mock.calls.map((c) => c[0])).toEqual([true, true, false]);
+  });
+
+  it("restarts a process that stops answering, and leaves alone one that is only slow", async () => {
+    const t = setup();
+    await t.start();
+    const [child] = t.children;
+    child!.hung = true;
+    await vi.advanceTimersByTimeAsync(40_000);
+    child!.say({ type: "partial", text: "oye", epoch: 0 }); // late, but it works
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(t.onDown).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(child!.kill).toHaveBeenCalledTimes(1);
+    expect(t.onDown).toHaveBeenCalledExactlyOnceWith(true, expect.stringContaining("dejó de responder"));
+    await vi.advanceTimersByTimeAsync(100);
+    t.children[1]!.say({ type: "ready" });
+    await vi.advanceTimersByTimeAsync(600_000);
+    expect(t.onUp).toHaveBeenCalledTimes(1);
+    expect(t.children).toHaveLength(2);
   });
 
   it("crashes far apart do not use up the attempts", async () => {

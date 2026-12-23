@@ -430,18 +430,18 @@
 - [x] Corregidos los 53, con una segunda ronda de ataque que encontró y corrigió otros más
 - [x] Vosk en un proceso aparte: con el modelo real, la mayor pausa del motor durante la carga fue de 0,12 s (antes, unos 72 s) — `src/voice/recognizerProcess.ts`
 - [x] El final de frase se mide con el audio y no con el reloj — `src/voice/voiceLoop.ts`
-- [ ] `git status` sigue un archivo `.git` anidado que apunte a otra computadora
-- [ ] En modo AUTONOMOUS, `git_commit` no pregunta aunque haya archivos dudosos (los que son claramente secretos se rechazan siempre)
-- [ ] Si el proceso de voz se cuelga sin cerrarse, EV no lo reinicia
-- [ ] Recuerdos guardados sin SQLite no se cargan después
+- [x] Un repositorio anidado que apunta a otra computadora se rechaza antes de llamar a Git — `src/tools/git/repoTrust.ts` (`checkNested`)
+- [x] En modo AUTONOMOUS también se pregunta si hay archivos dudosos o hooks — `mustAsk` en `src/tools/types.ts`
+- [x] Un proceso de voz que deja de responder se cierra y se reinicia — `src/voice/recognizerProcess.ts`
+- [x] Lo guardado y borrado sin SQLite entra a la base cuando vuelve — `src/core/memory/sqlite.ts` (`applyPending`)
 
 ### 14.4 Verificación
 - [x] Motor y ventana reales con datos temporales: conversación, cambio de perfil, memoria aislada, confirmaciones y Papelera
 - [x] Vosk y Whisper reales con voz sintética
-- [x] `npm test`: 87 archivos, 1.688 pruebas; tipos, lint y compilación limpios
+- [x] `npm test`: 88 archivos, 1.697 pruebas; tipos, lint y compilación limpios
 - [x] Segunda conversación real con las frases que fallaban
 - [x] Actualización del acceso directo del Escritorio
-- [ ] `Iniciar_EV.bat` de principio a fin con la configuración real
-- [ ] Micrófono y voz real de Alex y Sam (requiere a los usuarios)
+- [x] `Iniciar_EV.bat` de principio a fin con la configuración real: carga de la voz, "Oye EV" detectado por el micrófono, cambio de perfil, conversación y cierre
+- [ ] Uso prolongado por voz de Alex y Sam (requiere a los usuarios)
 - [ ] WhatsApp, ChatGPT, Gemini, YouTube y Spotify en sus sitios reales
-- [ ] Actualizar Electron: la versión 30 está muy atrás
+- [x] Electron 45 y zod 4: `npm audit` sin avisos en el motor y en la ventana

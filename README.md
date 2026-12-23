@@ -48,6 +48,8 @@ The captures show the window in demo mode, with the neutral example profiles tha
 | High (send, submit, delete) | Ask | Ask | Ask |
 | Critical | Refuse | Refuse | Ask |
 
+In any mode, a commit that includes files that may be private, or a repository that runs its own programs, is asked about.
+
 A question expires after 60 seconds, and only an answer that matches it counts as a yes.
 
 ## Architecture
@@ -157,7 +159,7 @@ npm run typecheck
 npm run lint
 ```
 
-There are 1,688 tests in 87 files covering profiles and switching, isolation between users, permissions and confirmations, prompt injection, tools, the voice turn logic, web research, browser adapters, file search, the design tokens and the window. They use mock providers and neutral data, never read `config/local.json` and never open real windows, so they need no paid API. GitHub Actions runs them on every push and pull request.
+There are 1,697 tests in 88 files covering profiles and switching, isolation between users, permissions and confirmations, prompt injection, tools, the voice turn logic, web research, browser adapters, file search, the design tokens and the window. They use mock providers and neutral data, never read `config/local.json` and never open real windows, so they need no paid API. GitHub Actions runs them on every push and pull request.
 
 ## Privacy and security
 

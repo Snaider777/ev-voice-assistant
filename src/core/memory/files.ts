@@ -98,6 +98,28 @@ export async function readJsonEntries(basePath: string, before = Infinity): Prom
   return out;
 }
 
+const PendingSchema = z.object({ saved: z.array(z.string()), removed: z.array(z.string()) });
+/** Ids of the memories saved and deleted without the database. No content: that stays in the file of its owner. */
+export type PendingChanges = z.infer<typeof PendingSchema>;
+
+const pendingFile = (basePath: string): string => path.join(basePath, "pending.json");
+
+export async function readPending(basePath: string): Promise<PendingChanges | null> {
+  try {
+    return PendingSchema.parse(JSON.parse(await fs.promises.readFile(pendingFile(basePath), "utf-8")));
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return null;
+    if (!(e instanceof SyntaxError || e instanceof z.ZodError)) throw e; // a locked file can be tried again
+    await setAside(pendingFile(basePath));
+    return null;
+  }
+}
+
+export async function writePending(basePath: string, pending: PendingChanges | null): Promise<void> {
+  if (pending) return writeFileAtomic(pendingFile(basePath), JSON.stringify(pending));
+  await fs.promises.rm(pendingFile(basePath), { force: true });
+}
+
 export function sameOwner(e: MemoryEntry, ownerType: OwnerType, ownerId?: string): boolean {
   return e.ownerType === ownerType && (ownerType !== "USER" || e.ownerId === ownerId);
 }

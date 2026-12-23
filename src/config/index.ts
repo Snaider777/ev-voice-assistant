@@ -26,7 +26,7 @@ export const MusicConfigSchema = z.object({
   defaultPlaylistMode: z.enum(["shuffle", "linear", "default"]).default("shuffle"),
   playlists: z
     .record(z.string(), z.string().regex(/^https:\/\/open\.spotify\.com\/playlist\/[A-Za-z0-9]+/, "Debe ser un enlace de playlist de open.spotify.com"))
-    .default({}),
+    .prefault({}),
 });
 
 /** Empty means the usual address of the provider. */
@@ -76,13 +76,13 @@ export const AppConfigSchema = z.object({
       /** Hard limit for one turn, so a stuck task never blocks the next ones. */
       turnTimeoutMs: z.number().int().min(10_000).max(1_800_000).default(240_000),
     })
-    .default({}),
+    .prefault({}),
   weather: z
     .object({
       /** City used when the question names no place, e.g. "San José, Costa Rica". */
       defaultPlace: z.string().default(""),
     })
-    .default({}),
+    .prefault({}),
   browser: z.object({
     profileBase: z.string().min(1),
     allowPersonalBrowser: z.boolean(),
@@ -113,25 +113,25 @@ export const AppConfigSchema = z.object({
   /** IANA time zone, e.g. "America/Mexico_City". Empty means the system time zone. */
   timeZone: z.string().optional(),
   /** Extra TTS pronunciations (§17), e.g. { "PostgreSQL": "Postgres" }. */
-  pronunciations: z.record(z.string(), z.string()).default({}),
+  pronunciations: z.record(z.string(), z.string()).prefault({}),
   assistant: z
     .object({
       /** Private household context for the LLM (who lives here, region). Keep it in config/local.json. */
       sharedContext: z.string().default(""),
     })
-    .default({}),
+    .prefault({}),
   antigravity: z
     .object({
       /** Folders where EV looks for projects to open in Antigravity / VS Code. */
       projectRoots: z.array(z.string().min(1)).default([]),
     })
-    .default({}),
+    .prefault({}),
   /** Vocabulary hint for Whisper. Profile names are appended automatically. */
   whisperPrompt: z.string().optional(),
   geminiAccounts: z
     .array(GeminiAccountSchema)
     .default([{ id: "gemini-primary", label: "principal", accountIndex: 0, url: "https://gemini.google.com/app" }]),
-  music: MusicConfigSchema.default({}),
+  music: MusicConfigSchema.prefault({}),
 });
 
 export type AppConfig = z.infer<typeof AppConfigSchema> & { users: string[] };
@@ -253,7 +253,7 @@ export function loadConfig(configPath = path.resolve("config/default.json")): Ap
   if (!result.success) {
     // Names the setting, never its value: it could be a key.
     const problems = result.error.issues
-      .map((i) => `${i.path.join(".") || "config"}: ${i.code === "invalid_enum_value" ? `debe ser ${i.options.join(", ")}` : i.message}`)
+      .map((i) => `${i.path.join(".") || "config"}: ${i.code === "invalid_value" ? `debe ser ${i.values.join(", ")}` : i.message}`)
       .join("; ");
     throw new Error(`CONFIG_INVALID: ${problems}`);
   }

@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
 import { ToolError } from "../filesystem/toolError.js";
-import { assertHarmless, assertLocal, hasHooks, READ_SETTINGS, readBranch, submoduleFolders, uploadsToHooks } from "./repoTrust.js";
+import { assertHarmless, assertLocal, checkNested, hasHooks, READ_SETTINGS, readBranch, submoduleFolders, uploadsToHooks } from "./repoTrust.js";
 import { secretRisk } from "./secretFiles.js";
 
 const execFileAsync = promisify(execFile);
@@ -169,8 +169,36 @@ export class GitService {
     assertLocal(repoPath);
     assertHarmless(repoPath, await this.runGit(repoPath, READ_SETTINGS));
     if (!withSubmodules) return;
+    await this.assertNestedLocal(repoPath);
     for (const folder of submoduleFolders(repoPath)) await this.assertTrusted(folder);
     for (const folder of parseSubmodules(repoPath, await this.runGit(repoPath, LIST_SUBMODULES))) await this.assertTrusted(folder, true);
+  }
+
+  /** Before looking for changes: git would open the repositories inside this one. */
+  private async assertNestedLocal(repoPath: string): Promise<void> {
+    const deadline = Date.now() + LOCAL_TIMEOUT_MS;
+    for (const _pause of checkNested(repoPath, (dirs) => this.ignoredFolders(repoPath, dirs))) {
+      if (Date.now() > deadline) throw new ToolError("TIEMPO_AGOTADO", "Ese proyecto tiene demasiadas carpetas y no alcancé a revisarlo.");
+      await new Promise((r) => setImmediate(r));
+    }
+  }
+
+  private assertNestedLocalSync(repoPath: string): void {
+    const deadline = Date.now() + PREVIEW_TIMEOUT_MS;
+    for (const _pause of checkNested(repoPath, (dirs) => this.ignoredFolders(repoPath, dirs))) {
+      if (Date.now() > deadline) throw Object.assign(new Error("Too many folders"), { code: "ETIMEDOUT" });
+    }
+  }
+
+  /** Those that git will not enter. None when git cannot tell. */
+  private ignoredFolders(repoPath: string, dirs: string[]): Set<string> {
+    const [file, argv, options] = this.command(repoPath, ["check-ignore", "-z", "--stdin"], PREVIEW_TIMEOUT_MS);
+    try {
+      const output = execFileSync(file, argv, { ...options, input: dirs.join("\0"), stdio: ["pipe", "pipe", "ignore"] });
+      return new Set(output.split("\0").filter(Boolean));
+    } catch {
+      return new Set();
+    }
   }
 
   private readSettingsSync(repoPath: string): string {
@@ -183,6 +211,7 @@ export class GitService {
   /** Files a commit would take now. For the confirmation question. */
   pendingFiles(repoPath: string): string[] {
     this.readSettingsSync(repoPath);
+    this.assertNestedLocalSync(repoPath);
     return parseStatus(this.runGitSync(repoPath, READ_STATUS)).included;
   }
 
@@ -243,6 +272,7 @@ export class GitService {
   async getStatus(repoPath: string): Promise<GitRepoStatus> {
     const resolved = path.resolve(repoPath);
     await this.assertTrusted(resolved);
+    await this.assertNestedLocal(resolved);
     const branch = await this.runGit(resolved, ["branch", "--show-current"]);
     const { modifiedFiles, untrackedFiles, stagedFiles } = parseStatus(await this.runGit(resolved, READ_STATUS));
     const totalChanges = new Set([...modifiedFiles, ...untrackedFiles, ...stagedFiles]).size;

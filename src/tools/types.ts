@@ -32,6 +32,8 @@ export interface EVTool<I = unknown, O = unknown> {
   riskLevel: RiskLevel;
   /** One-line question shown before running, e.g. "Voy a borrar notas.txt. ¿Lo borro?" (§34). */
   confirmation?(input: I): string;
+  /** True when this call must be asked about even in AUTONOMOUS mode, e.g. a commit with files that may be private. */
+  mustAsk?(input: I): boolean;
   /** Address that the call contacts. After external text, one that the user did not give is asked first (§53). */
   egress?(input: I): string;
   /** Natural Spanish sentence describing a successful result, so EV only says what really happened. */

@@ -171,6 +171,18 @@ describe("Allowlist hardening (§28)", () => {
     expect(chosen.isPathAllowed(path.join(root, ".proyectos", "web", "index.html"), "read")).toBe(true);
   });
 
+  it.runIf(isWindows)("accepts a root that does not exist yet below a link or a short name", () => {
+    const link = path.join(outside, "enlace");
+    fs.symlinkSync(root, link, "junction");
+    try {
+      const al = new Allowlist({ allowedRoots: [path.join(link, "nueva")] });
+      expect(al.isPathAllowed(path.join(link, "nueva", "nota.txt"), "write")).toBe(true);
+      expect(al.isPathAllowed(path.join(link, "otra", "nota.txt"), "write")).toBe(false);
+    } finally {
+      fs.unlinkSync(link);
+    }
+  });
+
   it("denies the sign-in files of other programs in any folder", () => {
     const al = new Allowlist({ allowedRoots: [root] });
     for (const name of ["auth.json", "oauth_creds.json", "_netrc", ".netrc"]) expect(al.isPathAllowed(path.join(root, "copia", name), "read"), name).toBe(false);

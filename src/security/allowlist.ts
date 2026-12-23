@@ -317,7 +317,8 @@ export class Allowlist {
     const roots: string[] = [];
     for (const root of this.allowedRoots) {
       if (isWithin(target, root)) roots.push(root);
-      const realRoot = realPathOrUndefined(root);
+      // A root that does not exist yet may still sit below a short name or a link
+      const realRoot = realTarget(root);
       if (realRoot && comparable(realRoot) !== comparable(root) && isWithin(target, realRoot)) roots.push(realRoot);
     }
     return roots;

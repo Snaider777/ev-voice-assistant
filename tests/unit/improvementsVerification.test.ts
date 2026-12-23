@@ -21,6 +21,11 @@ import { MockBrowserService } from "../../src/tools/browser/mock.js";
 import type { AppConfig } from "../../src/config/index.js";
 
 const memoryDir = fs.mkdtempSync(path.join(os.tmpdir(), "ev-test-"));
+// Never the real conversations of whoever runs the tests
+const brainPath = path.join(memoryDir, "brain");
+const logs = path.join(brainPath, "sesion-1", ".system_generated", "logs");
+fs.mkdirSync(logs, { recursive: true });
+fs.writeFileSync(path.join(logs, "transcript.jsonl"), JSON.stringify({ step_index: 1, source: "MODEL", type: "PLANNER_RESPONSE", content: "Listo el endpoint." }));
 afterAll(() => fs.rmSync(memoryDir, { recursive: true, force: true }));
 
 const mockConfig = {
@@ -62,7 +67,7 @@ describe("Improvements Verification — Conversation, Edge, Antigravity, Time & 
     const fsTools = createFilesystemTools(allowlist, { homeDir: memoryDir, projectRoot: memoryDir, platform: "win32" });
     for (const t of Object.values(fsTools)) tools.register(t as any);
 
-    const antigravityTools = createAntigravityTools(allowlist, { spawnImpl: createFakeSpawn().spawnImpl });
+    const antigravityTools = createAntigravityTools(allowlist, { brainPath, spawnImpl: createFakeSpawn().spawnImpl });
     for (const t of Object.values(antigravityTools)) tools.register(t as any);
 
     browser = new MockBrowserService();

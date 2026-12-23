@@ -438,7 +438,7 @@
 ### 14.4 Verificación
 - [x] Motor y ventana reales con datos temporales: conversación, cambio de perfil, memoria aislada, confirmaciones y Papelera
 - [x] Vosk y Whisper reales con voz sintética
-- [x] `npm test`: 87 archivos, 1.687 pruebas; tipos, lint y compilación limpios
+- [x] `npm test`: 87 archivos, 1.688 pruebas; tipos, lint y compilación limpios
 - [x] Segunda conversación real con las frases que fallaban
 - [x] Actualización del acceso directo del Escritorio
 - [ ] `Iniciar_EV.bat` de principio a fin con la configuración real

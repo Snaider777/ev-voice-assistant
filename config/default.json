@@ -26,6 +26,7 @@
   "voice": {
     "mediaWithoutWakeWord": true,
     "followUpMs": 15000,
+    "callWaitMs": 700,
     "acknowledgeAfterMs": 6000,
     "turnTimeoutMs": 240000
   },

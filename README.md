@@ -32,7 +32,7 @@ The captures show the window in demo mode, with the neutral example profiles tha
 
 | Area | Examples |
 |---|---|
-| Voice | Local wake word (Vosk), optional re-transcription with whisper.cpp, spoken answers with Piper or Windows voices, "EV, para" to interrupt |
+| Voice | Local wake word (Vosk), optional re-transcription with whisper.cpp, spoken answers with Piper or Windows voices, "EV, para" to interrupt, a live sound meter, automatic change to a microphone that works, and a voice test that learns how you call EV |
 | Web | Research with sources without an API key, reading a page, weather |
 | Everyday | Reminders, private and shared notes, memory with "recuerda…" and "olvida…" |
 | PC | Open any app from the Start menu, volume, media keys, battery and disk status |
@@ -159,7 +159,7 @@ npm run typecheck
 npm run lint
 ```
 
-There are 1,697 tests in 88 files covering profiles and switching, isolation between users, permissions and confirmations, prompt injection, tools, the voice turn logic, web research, browser adapters, file search, the design tokens and the window. They use mock providers and neutral data, never read `config/local.json` and never open real windows, so they need no paid API. GitHub Actions runs them on every push and pull request.
+There are 1,718 tests in 89 files covering profiles and switching, isolation between users, permissions and confirmations, prompt injection, tools, the voice turn logic, web research, browser adapters, file search, the design tokens and the window. They use mock providers and neutral data, never read `config/local.json` and never open real windows, so they need no paid API. GitHub Actions runs them on every push and pull request.
 
 ## Privacy and security
 

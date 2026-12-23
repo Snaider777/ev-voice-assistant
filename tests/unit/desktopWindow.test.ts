@@ -553,3 +553,14 @@ describe("music bar", () => {
     expect(bar.children.every((c) => c instanceof FakeNode)).toBe(true);
   });
 });
+
+describe("microphone in the window", () => {
+  it("passes on only valid data, and never words outside the voice test", () => {
+    expect(toRendererEvent({ type: "level", level: 7 })).toEqual({ type: "level", level: 1 });
+    expect(toRendererEvent({ type: "level", level: "x" })).toBeNull();
+    expect(toRendererEvent({ type: "hearing", state: "missed", text: "secreto" })).toEqual({ type: "hearing", state: "missed" });
+    expect(toRendererEvent({ type: "hearing", state: "otro" })).toBeNull();
+    expect(toRendererEvent({ type: "engine", engine: { voice: { ready: true, microphone: { name: "A", choice: null, names: ["A", 3], flat: true } } } }).engine.voice.microphone).toEqual({ name: "A", choice: null, names: ["A"], flat: true });
+    expect(toRendererEvent({ type: "voiceTest", active: true, result: { text: "oye vi", accepted: false, learnable: true } }).result.learnable).toBe(true);
+  });
+});

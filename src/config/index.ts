@@ -71,6 +71,8 @@ export const AppConfigSchema = z.object({
       mediaWithoutWakeWord: z.boolean().default(true),
       /** After answering, EV keeps listening this long without the wake word. */
       followUpMs: z.number().int().min(0).max(120_000).default(15_000),
+      /** After "Oye EV" alone, EV waits this long for the order before asking what is needed. */
+      callWaitMs: z.number().int().min(0).max(5000).default(700),
       /** A spoken turn that takes longer than this gets a short acknowledgement (§56). */
       acknowledgeAfterMs: z.number().int().min(1000).max(60_000).default(6000),
       /** Hard limit for one turn, so a stuck task never blocks the next ones. */

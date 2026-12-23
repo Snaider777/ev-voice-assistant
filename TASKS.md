@@ -435,10 +435,19 @@
 - [x] Un proceso de voz que deja de responder se cierra y se reinicia — `src/voice/recognizerProcess.ts`
 - [x] Lo guardado y borrado sin SQLite entra a la base cuando vuelve — `src/core/memory/sqlite.ts` (`applyPending`)
 
-### 14.4 Verificación
+### 14.4 Saber si EV oye
+**Datos y permisos:** el micrófono elegido y las formas aprendidas de "Oye EV" son del equipo (SYSTEM) y están en `data/voice/`. La ventana recibe si alguien habla, nunca las palabras de una frase que no era para EV, salvo en la prueba de voz.
+- [x] Elegir micrófono; en automático, si el principal está mudo y alguien habla cerca de otro, EV se cambia — `src/voice/microphoneSelector.ts`
+- [x] Medidor de sonido y avisos: "te oigo", "Te oí, pero no «Oye EV»", "Micrófono en silencio"
+- [x] Tras "Oye EV" y una pausa, EV espera la orden (`voice.callWaitMs`)
+- [x] Prueba de voz en Ajustes, donde EV aprende cómo lo llaman — `src/voice/learnedCalls.ts`
+- [x] Revisión aparte: 16 defectos encontrados y corregidos
+- [ ] Cambio automático con dos micrófonos reales y alguien hablando (probado con audio simulado)
+
+### 14.5 Verificación
 - [x] Motor y ventana reales con datos temporales: conversación, cambio de perfil, memoria aislada, confirmaciones y Papelera
 - [x] Vosk y Whisper reales con voz sintética
-- [x] `npm test`: 88 archivos, 1.697 pruebas; tipos, lint y compilación limpios
+- [x] `npm test`: 89 archivos, 1.718 pruebas; tipos, lint y compilación limpios
 - [x] Segunda conversación real con las frases que fallaban
 - [x] Actualización del acceso directo del Escritorio
 - [x] `Iniciar_EV.bat` de principio a fin con la configuración real: carga de la voz, "Oye EV" detectado por el micrófono, cambio de perfil, conversación y cierre

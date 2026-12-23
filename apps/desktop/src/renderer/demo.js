@@ -1,5 +1,5 @@
 // Demo for a normal browser: same interface as window.ev, with an imitation of the engine and the example profiles.
-// Address options: ?mode=expanded &theme=light &panel=memory &scene=offline|confirm|writing|long|empty|speaking|loading &users=long
+// Address options: ?mode=expanded &theme=light &panel=memory &scene=offline|confirm|writing|long|empty|speaking|loading|missed|mute &users=long
 import { clock } from "./dom.js";
 import { normalize } from "./text.js";
 
@@ -17,6 +17,7 @@ const TRACKS = [
   { title: "Ciudad de cristal", artist: "Los Satélites" },
   { title: "Medianoche en el valle", artist: "Aurora Sur" },
 ];
+const MICROPHONES = ["Micrófono (Auriculares de ejemplo)", "Micrófono de la laptop"];
 const LONG_WORD_URL = `https://ejemplo.org/${"seccion-muy-larga-".repeat(8)}final`;
 const LONG_REPLY = Array.from({ length: 24 }, (_v, i) => `Párrafo ${i + 1}. El río baja despacio entre las piedras y la gente del valle prepara la feria: hay pan, música, libros usados y una mesa larga donde cada quien cuenta lo que aprendió.`).join("\n\n");
 
@@ -56,6 +57,9 @@ export function createDemo() {
   let paused = false;
   let track = null;
   let question = null;
+  let microphone = null;
+  let learned = 0;
+  let testing = false;
   let turn = 0;
   let answers = 0;
   let stops = 0;
@@ -67,7 +71,7 @@ export function createDemo() {
   const nameOf = () => users.find((u) => u.id === userId)?.name.split(" ")[0] ?? "";
   const status = (next) => emit({ type: "status", state: (state = next), isListening: !paused, activeUserId: userId, spokenText: "" });
   const rest = () => status(paused ? "paused" : "idle");
-  const engine = () => emit({ type: "engine", engine: { llm: { provider: "demo", model: "modelo de ejemplo", ready: true }, voice: { ready: scene !== "loading", loading: scene === "loading", reason: "" }, activeUserId: userId, permissionsMode: userId === "sam" ? "SAFE" : "NORMAL" } });
+  const engine = () => emit({ type: "engine", engine: { llm: { provider: "demo", model: "modelo de ejemplo", ready: true }, voice: { ready: scene !== "loading", loading: scene === "loading", reason: "", learnedCalls: learned, microphone: { name: microphone ?? MICROPHONES[0], choice: microphone, names: MICROPHONES, flat: scene === "mute" } }, activeUserId: userId, permissionsMode: userId === "sam" ? "SAFE" : "NORMAL" } });
   const reply = (text, usedTool = null, id = null) => emit({ type: "response", id, text, userId, usedTool });
   const play = (index, changes = {}) => {
     const at = (index + TRACKS.length) % TRACKS.length;
@@ -170,6 +174,22 @@ export function createDemo() {
       case "pause":
         paused = action.paused;
         return state === "idle" || state === "paused" ? rest() : status(state); // The answer in progress goes on
+      case "microphone":
+        microphone = action.name;
+        return engine();
+      case "voiceTest":
+        testing = action.active;
+        emit({ type: "voiceTest", active: testing, result: null });
+        await wait(1500);
+        if (testing) emit({ type: "voiceTest", active: true, result: { text: "oye alivia", accepted: false, learnable: true } });
+        return;
+      case "learnCall":
+        learned++;
+        engine();
+        return emit({ type: "activity", text: "Aprendí cómo me llamas" });
+      case "forgetCalls":
+        learned = 0;
+        return engine();
       case "delete":
         await wait(300);
         lists[action.topic][userId] = (lists[action.topic][userId] ?? []).filter((i) => i.id !== action.id);
@@ -197,6 +217,8 @@ export function createDemo() {
     emit({ type: "heard", text: "¿Cuál es la versión recomendada de Node.js?", userId });
     reply("Para la mayoría de los proyectos conviene la versión LTS, que recibe correcciones durante más tiempo.\nFuente: https://nodejs.org/es/about/previous-releases", "web_search");
     if (scene === "long") reply(`${LONG_REPLY}\n\nFuente: ${LONG_WORD_URL}`);
+    if (scene !== "loading") emit({ type: "level", level: scene === "mute" ? 0 : 0.45 });
+    if (scene === "missed") emit({ type: "hearing", state: "missed" });
     if (scene === "speaking") status("speaking");
     if (scene === "writing") {
       emit({ type: "heard", text: "Resúmeme la diferencia entre Docker y Kubernetes", userId });

@@ -241,6 +241,35 @@
   font-size: var(--text-xs);
   text-wrap: pretty;
 }
+.setting-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+}
+.select {
+  width: 100%;
+  min-height: 40px;
+  margin: var(--space-1) 0;
+  padding: 0 var(--space-3);
+  border: 1px solid var(--color-control);
+  border-radius: var(--button-radius);
+  background: var(--color-surface);
+  color: var(--color-text);
+  font: inherit;
+  text-overflow: ellipsis;
+}
+.voice-test {
+  display: grid;
+  justify-items: start;
+  gap: var(--space-2);
+  padding: var(--space-2) 0;
+}
+.voice-heard {
+  display: flex;
+  gap: var(--space-2);
+  overflow-wrap: anywhere;
+}
 .segments {
   display: grid;
   grid-auto-columns: 1fr;

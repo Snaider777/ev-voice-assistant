@@ -10,11 +10,20 @@ const PERMISSIONS = Object.freeze({
   AUTONOMOUS: "Actúa solo, salvo en lo delicado",
 });
 
+const AUTOMATIC = "Automático";
+
 /** @param {{ onTheme: Function, onSize: Function, onPinned: Function, onShortcut: Function, onListening: Function, onClose: Function }} actions */
 export function createSettingsView(actions) {
   const panel = byId("panel-settings");
   let askingClose = false;
   let shown = null;
+  /** The list of microphones is open: drawing the panel again would close it. */
+  let picking = false;
+  const endPick = () => {
+    if (!picking) return;
+    picking = false;
+    actions.refresh();
+  };
 
   function choice(name, label, options, value, onChange) {
     return el("fieldset", { class: "setting choice" },
@@ -41,6 +50,37 @@ export function createSettingsView(actions) {
 
   const voiceFact = (voice) => (voice.loading ? fact("Voz", "Cargando la voz") : fact("Voz", voice.ready ? "Lista" : voice.reason || "No disponible", voice.ready));
 
+  function microphoneRow({ name, choice: chosen, names, flat }) {
+    const known = chosen && !names.includes(chosen) ? [...names, chosen] : names;
+    const note = flat ? "No llega ningún sonido. Revisa que no esté en silencio o elige otro." : chosen && name !== chosen ? `No responde, así que uso ${name ?? "el de Windows"}.` : chosen ? "EV usa siempre este." : `Ahora uso ${name ?? "el de Windows"}. Si está mudo, cambio al que te oiga.`;
+    return el("div", { class: "setting choice" },
+      el("label", { for: "setMicrophone" }, "Micrófono"),
+      el("select", { id: "setMicrophone", class: "select", "aria-describedby": "setMicrophone-note", onpointerdown: () => (picking = true), onkeydown: (e) => (picking = !["Escape", "Tab"].includes(e.key)), onblur: endPick,
+        onchange: (e) => { actions.onMicrophone(e.target.value || null); endPick(); } },
+        el("option", { value: "", selected: !chosen }, AUTOMATIC),
+        ...known.map((n) => el("option", { value: n, selected: n === chosen }, n)),
+      ),
+      el("p", { class: "setting-note", id: "setMicrophone-note" }, note),
+    );
+  }
+
+  function testRow({ active, result }, learned) {
+    const outcome = !result ? "Di «Oye EV» como siempre lo dices." : result.accepted ? "Con esto EV te atiende." : result.learnable ? "Te oí, pero no reconocí mi nombre. Si dijiste «Oye EV», enséñamelo." : "Te oí, pero ahí no está mi nombre.";
+    return el("div", { class: "setting choice" },
+      el("div", { class: "setting-head" },
+        el("span", {}, "Prueba de voz"),
+        el("button", { type: "button", id: "setTest", class: "btn small", onclick: () => actions.onVoiceTest(!active) }, active ? "Terminar" : "Probar"),
+      ),
+      !active && el("p", { class: "setting-note" }, "Muestra lo que EV entiende, sin hacer nada con ello."),
+      active && el("div", { class: "voice-test" },
+        el("span", { class: "mic-level wide", "aria-hidden": "true" }, el("i"), el("i"), el("i"), el("i")),
+        el("div", {}, result && el("p", { class: "voice-heard" }, icon(result.accepted ? "check" : "alert"), el("span", {}, `«${result.text}»`)), el("p", { class: "setting-note" }, outcome)),
+        result?.learnable && el("button", { type: "button", id: "setLearn", class: "btn small", onclick: actions.onLearnCall }, "Así digo «Oye EV»"),
+      ),
+      learned > 0 && el("button", { type: "button", id: "setForget", class: "link-btn", onclick: actions.onForgetCalls }, learned === 1 ? "Olvidar la forma que aprendí" : `Olvidar las ${learned} formas que aprendí`),
+    );
+  }
+
   function closeRow(online) {
     if (!askingClose) {
       return el("button", { type: "button", id: "setClose", class: "btn", disabled: !online, onclick: () => { askingClose = true; actions.refresh(); byId("setKeep")?.focus(); } }, "Cerrar EV");
@@ -55,9 +95,9 @@ export function createSettingsView(actions) {
   function render(view) {
     // The engine repeats its state every 5 s, and a rebuild would take the focus and the click in progress
     const key = JSON.stringify([view, askingClose]);
-    if (key === shown) return;
+    if (key === shown || picking) return;
     shown = key;
-    const { prefs, shortcut, engine, online, listening, profileName } = view;
+    const { prefs, shortcut, engine, online, listening, voiceTest, profileName } = view;
     const focused = panel.contains(document.activeElement) ? document.activeElement : null;
     const scrollTop = panel.firstElementChild?.scrollTop ?? 0;
     const shortcutNote = !shortcut
@@ -85,13 +125,15 @@ export function createSettingsView(actions) {
         toggle("setShortcut", "Atajo de teclado", shortcutNote, Boolean(shortcut?.enabled), actions.onShortcut, !shortcut),
         el("h2", {}, "EV"),
         toggle("setListening", "Escuchar «Oye EV»", engine?.voice.loading ? "La voz se está cargando. Mientras tanto puedes escribirle." : engine && !engine.voice.ready ? "La voz no está disponible ahora." : "Si lo apagas, puedes seguir escribiéndole.", listening, actions.onListening, !online || !engine?.voice.ready),
+        online && engine?.voice.microphone && microphoneRow(engine.voice.microphone),
+        online && engine?.voice.ready && testRow(voiceTest, engine.voice.learnedCalls ?? 0),
         ...facts,
         closeRow(online),
       ),
     );
     panel.firstElementChild.scrollTop = scrollTop;
     // Rebuilding must not lose the keyboard position
-    if (focused?.id) byId(focused.id)?.focus();
+    if (focused?.id) (byId(focused.id) ?? byId("setTest"))?.focus();
     else if (focused?.name) panel.querySelector(`input[name="${focused.name}"]:checked`)?.focus();
   }
 

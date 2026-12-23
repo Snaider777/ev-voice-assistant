@@ -1,3 +1,4 @@
+import path from "node:path";
 import type { AppConfig } from "../config/index.js";
 import { resolveTimeZone } from "../config/index.js";
 import { Agent } from "../core/agent/agent.js";
@@ -19,15 +20,18 @@ import { createAutostart } from "../tools/system/autostart.js";
 import { DesktopBridge, type DesktopEvent, type EngineInfo } from "../ui/desktopBridge.js";
 import { Conversation } from "../voice/conversation.js";
 import { EchoGuard } from "../voice/echoGuard.js";
+import { LearnedCalls } from "../voice/learnedCalls.js";
+import type { MicrophoneSelector } from "../voice/microphoneSelector.js";
+import { VoiceSettingsStore } from "../voice/voiceSettings.js";
 import { SpeechOutput } from "../voice/speechOutput.js";
-import { EngineHeartbeat, handleUIAction } from "./bridgeActions.js";
+import { EngineHeartbeat, handleUIAction, type VoiceControls } from "./bridgeActions.js";
 import { LLMHealth } from "./llmHealth.js";
 import { ListeningTray } from "./listeningTray.js";
 import { createReminderAnnouncer } from "./reminders.js";
 import { startRepl } from "./repl.js";
 import { createShutdown } from "./shutdown.js";
 import { Snapshots } from "./snapshots.js";
-import { createToolServices } from "./tools.js";
+import { createToolServices, productivityDir } from "./tools.js";
 import { isVoiceRequested, startVoice, voiceFailureMessage, type VoiceHandle } from "./voice.js";
 
 /** Voice, speed and volume for one user: their profile first, then the general `tts` settings. */
@@ -59,11 +63,14 @@ export async function startEngine(config: AppConfig, logger: Logger): Promise<vo
   const bridge = new DesktopBridge();
   const emit = (event: DesktopEvent) => bridge.send(event);
   let voiceState: EngineInfo["voice"] = { ready: false };
+  const voiceSettings = new VoiceSettingsStore(path.join(path.dirname(productivityDir(config)), "voice"));
+  const calls = new LearnedCalls(voiceSettings.read().calls, (list) => voiceSettings.update({ calls: list }));
+  let microphone: MicrophoneSelector | null = null;
   let nowPlaying: Extract<DesktopEvent, { type: "nowPlaying" }> | null = null;
   const llm = new LLMHealth(createLLMProvider(config), () => heartbeat.send());
   const engineInfo = (): EngineInfo => ({
     llm: { provider: config.llm.provider, model: config.llm.model, ready: llm.ready },
-    voice: voiceState,
+    voice: { ...voiceState, learnedCalls: calls.list().length, ...(microphone ? { microphone: microphone.getState() } : {}) },
     activeUserId: activeUserId(),
     permissionsMode: assistant.getActiveProfile()?.permissions.mode ?? null,
   });
@@ -157,7 +164,7 @@ export async function startEngine(config: AppConfig, logger: Logger): Promise<vo
   const shutdown = createShutdown(
     [
       // First of all EV stops hearing, or loading the voice
-      { name: "timers", run: () => { closing.abort(); heartbeat.stop(); reminders.stop(); llm.stop(); } },
+      { name: "timers", run: () => { closing.abort(); clearInterval(levels); heartbeat.stop(); reminders.stop(); llm.stop(); } },
       { name: "goodbye", run: async () => {
         if (!goodbye) return;
         console.log(`\n[EV] ${goodbye}`);
@@ -175,6 +182,23 @@ export async function startEngine(config: AppConfig, logger: Logger): Promise<vo
   );
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(signal, () => void conversation.close());
 
+  // ── What the window can change about hearing ──
+  const voiceControls: VoiceControls = {
+    async chooseMicrophone(name) {
+      voiceSettings.update({ microphone: name });
+      await microphone?.choose(name);
+    },
+    setTest: (active) => conversation.setVoiceTest(active),
+    learn: () => conversation.learnCall(),
+    forget: () => calls.clear(),
+  };
+  let lastLevel = 0;
+  const levels = setInterval(() => {
+    const level = microphone && voiceState.ready && !conversation.isPaused() ? Math.round(microphone.getLevel() * 20) / 20 : 0;
+    if (level !== lastLevel) emit({ type: "level", level: (lastLevel = level) });
+  }, 120);
+  levels.unref();
+
   // ── Start ──
   const snapshots = new Snapshots({
     memory: config.memory.enabled ? memory : null,
@@ -185,7 +209,7 @@ export async function startEngine(config: AppConfig, logger: Logger): Promise<vo
   bridge.listen(
     (action) => {
       const sendNowPlaying = () => void (nowPlaying && nowPlaying.userId === activeUserId() && emit(nowPlaying));
-      handleUIAction(action, { conversation, snapshots, getActiveUserId: activeUserId, emit, sendEngineInfo: () => heartbeat.send(), sendNowPlaying, logger }).catch((e) =>
+      handleUIAction(action, { conversation, voice: voiceControls, snapshots, getActiveUserId: activeUserId, emit, sendEngineInfo: () => heartbeat.send(), sendNowPlaying, logger }).catch((e) =>
         logger.error("Window action failed", { type: action.type, error: (e as Error).message }),
       );
     },
@@ -220,6 +244,13 @@ export async function startEngine(config: AppConfig, logger: Logger): Promise<vo
         echoGuard,
         isSpeaking: () => speech.isSpeaking(),
         signal: closing.signal,
+        settings: voiceSettings,
+        calls,
+        onMicrophoneState: (selector) => {
+          microphone = selector;
+          heartbeat.send();
+        },
+        onMicrophoneChanged: (name) => emit({ type: "activity", text: `El otro micrófono estaba mudo. Ahora te oigo por ${name}` }),
         onMicrophone: (working, reason, loading) => {
           setVoice(working, reason, loading);
           conversation.setListening(working);

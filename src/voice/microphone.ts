@@ -7,6 +7,8 @@ export interface MicrophoneOptions {
   /** Path of sox.exe. By default SOX_PATH, then PATH, then the usual folders. */
   soxPath?: string;
   platform?: NodeJS.Platform;
+  /** Number of the device in Windows. Null: the default one. */
+  device?: number | null;
   /** How long to wait to see whether SoX fails at once. */
   settleMs?: number;
   /** First wait before restarting; it doubles up to `maxRestartMs`. */
@@ -40,6 +42,7 @@ export class Microphone extends EventEmitter {
     this.opts = {
       spawnImpl: options.spawnImpl ?? spawn,
       platform: options.platform ?? process.platform,
+      device: options.device ?? null,
       settleMs: options.settleMs ?? 200,
       restartMs: options.restartMs ?? 1000,
       maxRestartMs: options.maxRestartMs ?? 30_000,
@@ -91,8 +94,9 @@ export class Microphone extends EventEmitter {
   }
 
   private launch(sox: string): void {
-    const input = this.opts.platform === "win32" ? ["-t", "waveaudio", "default"] : ["--default-device"];
-    const args = [...input, "-q", "--rate", "16000", "--channels", "1", "--encoding", "signed-integer", "--bits", "16", "--type", "raw", "-"];
+    const input = this.opts.platform === "win32" ? ["-t", "waveaudio", this.opts.device === null ? "default" : String(this.opts.device)] : ["--default-device"];
+    // Small pieces: with the usual ones each word reaches the recognizer a quarter of a second late
+    const args = [...input, "-q", "--buffer", "3200", "--rate", "16000", "--channels", "1", "--encoding", "signed-integer", "--bits", "16", "--type", "raw", "-"];
     const child = this.opts.spawnImpl(sox, args, { stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
     this.proc = child;
     this.lastDataAt = Date.now();

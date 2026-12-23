@@ -132,3 +132,12 @@ describe("Whisper: alucinaciones y fusión con Vosk", () => {
     expect(mergeTranscripts("pon mi playlist", "Subtítulos realizados por la comunidad de Amara.org", [])).toBe("pon mi playlist");
   });
 });
+
+describe("\"Ivi\" said slowly", () => {
+  it.each([
+    ["oye alivia y qué hora es", "Oye ahí, vi ahí, ¿qué hora es?", "oye EV qué hora es"],
+    ["alivia y sube el volumen", "Ahí vi ahí, sube el volumen.", "oye EV sube el volumen"],
+  ])("%s", (vosk, whisper, expected) => expect(mergeTranscripts(vosk, whisper, [], true).replace(/\?$/, "")).toBe(expected));
+  it.each(["Oye, vi dónde dejaste las llaves", "Oye, vi qué hiciste ayer", "Oye, Bibi, pon la mesa", "Vivi, pon la mesa", "Oye, ahí vi dónde dejaste las llaves"])("%s is not for EV", (text) =>
+    expect(mergeTranscripts(text.toLowerCase(), text, [], true)).not.toMatch(/^oye EV/));
+});

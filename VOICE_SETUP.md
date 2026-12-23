@@ -84,6 +84,8 @@ Después abre EV con `Iniciar_EV.bat` y prueba: "Oye EV, soy Alex", "¿qué hora
 |---|---|
 | "El motor de voz Vosk no pudo cargar" | Reinstala con `npm install vosk`. Otro programa del PATH puede traer una `libstdc++-6.dll` incompatible; EV antepone la carpeta de Vosk para evitarlo. También puede faltar memoria: el modelo grande necesita unos 3,3 GB libres, así que cierra programas o usa el modelo pequeño |
 | "EV ya está abierto en otra ventana" | Solo puede haber un EV por carpeta de datos. Usa el que ya está abierto |
+| EV no responde y las barras junto al estado no se mueven | El micrófono está mudo. En Ajustes, Micrófono, elige otro. En "Automático", EV cambia solo cuando oye a alguien por otro |
+| "Te oí, pero no «Oye EV»" | Te oye, pero no reconoce su nombre. En Ajustes abre la Prueba de voz, di "Oye EV" y pulsa "Así digo «Oye EV»" |
 | "No pude abrir el micrófono" | Configuración, Sonido, Entrada. Y Privacidad, Micrófono: permite el acceso a las aplicaciones de escritorio |
 | EV se activa cuando nadie lo llamó | Baja `EV_WAKE_WORD_SENSITIVITY`. Con menos de 0.3 exige el saludo completo, "Oye EV" |
 | EV confunde siempre la misma palabra | Agrégala a `config/voice-corrections.json`. Los nombres propios van en `config/voice-corrections.local.json`, que git ignora |

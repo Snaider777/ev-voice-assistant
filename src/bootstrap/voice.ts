@@ -8,10 +8,13 @@ import type { PronunciationDictionary } from "../core/users/pronunciation.js";
 import type { UserProfile } from "../core/users/types.js";
 import type { Conversation } from "../voice/conversation.js";
 import type { EchoGuard } from "../voice/echoGuard.js";
-import { Microphone } from "../voice/microphone.js";
+import { LearnedCalls } from "../voice/learnedCalls.js";
+import type { Microphone } from "../voice/microphone.js";
+import { MicrophoneSelector } from "../voice/microphoneSelector.js";
 import { VoicePipeline } from "../voice/pipeline.js";
 import { RecognizerProcess, type RecognizerEvents } from "../voice/recognizerProcess.js";
 import { voskModelPath } from "../voice/voskLoader.js";
+import type { VoiceSettingsStore } from "../voice/voiceSettings.js";
 import { VoskWakeWordDetector } from "../voice/wakeword/index.js";
 
 /** Voice was asked for in the configuration, whether or not it can start. */
@@ -40,6 +43,12 @@ export interface VoiceDeps {
   tts: TextToSpeechProvider;
   echoGuard: EchoGuard;
   isSpeaking: () => boolean;
+  /** The microphone and the ways of calling EV that this PC keeps. */
+  settings?: VoiceSettingsStore;
+  calls?: LearnedCalls;
+  /** Another microphone is in use, or the one in use gives total silence, or sound again. */
+  onMicrophoneState?: (microphone: MicrophoneSelector) => void;
+  onMicrophoneChanged?: (name: string) => void;
   /** EV stopped hearing after starting, or hears again. `loading`: the model is being loaded again. */
   onMicrophone: (working: boolean, reason?: string, loading?: boolean) => void;
   /** Aborted when EV closes, also while the model loads. */
@@ -49,7 +58,7 @@ export interface VoiceDeps {
 /** Replaceable in tests: nothing below touches real audio by itself. */
 export interface VoiceParts {
   createRecognizer: (events: RecognizerEvents) => Pick<RecognizerProcess, "start" | "stop" | "isReady" | "write" | "reset">;
-  createMicrophone: () => Microphone;
+  createMicrophone: () => Microphone | MicrophoneSelector;
   createWhisper: () => WhisperServerSTT | null;
 }
 
@@ -57,10 +66,10 @@ export interface VoiceHandle {
   stop(): Promise<void>;
 }
 
-function realParts({ config, logger, profiles }: VoiceDeps): VoiceParts {
+function realParts({ config, logger, profiles, settings, isSpeaking }: VoiceDeps): VoiceParts {
   return {
     createRecognizer: (events) => new RecognizerProcess({ modelPath: voskModelPath(), ...events }),
-    createMicrophone: () => new Microphone(),
+    createMicrophone: () => new MicrophoneSelector({ choice: settings?.read().microphone ?? null, isSpeaking }),
     createWhisper() {
       const chosen = config.stt.provider === "whisper" || config.stt.provider === "faster-whisper";
       if (!chosen && process.env.EV_WHISPER_REFINE === "false") return null;
@@ -91,6 +100,14 @@ export async function startVoice(deps: VoiceDeps, parts: VoiceParts = realParts(
   });
   let started = false;
   mic.on("data", (chunk: Uint8Array) => recognizer.write(chunk, deps.isSpeaking()));
+  if (mic instanceof MicrophoneSelector) {
+    mic.on("state", () => deps.onMicrophoneState?.(mic));
+    mic.on("changed", (to: string, from: string | null) => {
+      logger.info("Microphone changed, the previous one was mute", { to, from });
+      recognizer.reset();
+      deps.onMicrophoneChanged?.(to);
+    });
+  }
   mic.on("down", (reason: string) => {
     logger.warn("Microphone stopped", { reason });
     recognizer.reset();
@@ -135,6 +152,7 @@ export async function startVoice(deps: VoiceDeps, parts: VoiceParts = realParts(
     }),
     wake,
     echoGuard: deps.echoGuard,
+    ...(deps.calls ? { calls: deps.calls } : {}),
     forget: () => recognizer.reset(),
     ...(whisper ? { refine: (audio: Buffer) => (whisper.isReady() ? whisper.transcribePcm(audio) : Promise.resolve(null)) } : {}),
   });

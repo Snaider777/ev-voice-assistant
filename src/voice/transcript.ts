@@ -121,7 +121,27 @@ const ANY_ORDER = new RegExp(
     "cambia|ponte|descansa|cancela|detente|callate|silencio|soy|quiero|necesito|puedes|open|search|play|stop)(?:me|nos|le|lo|la)?\\b|para(?:$|\\s+(?:ya|la\\s+musica|el\\s+video)\\b))",
 );
 const QUESTION = /^(?:qué|cuál(?:es)?|quién(?:es)?|cuándo|dónde|cuánt[oa]s?)(?!\p{L})/iu;
-const startsLikeOrder = (text: string) => PC_ORDER.test(fold(text)) || ANY_ORDER.test(fold(text)) || QUESTION.test(text);
+export function startsLikeOrder(text: string): boolean {
+  const order = text.replace(/^[\s,.:;¿¡-]+/, "");
+  return PC_ORDER.test(fold(order)) || ANY_ORDER.test(fold(order)) || QUESTION.test(order);
+}
+
+/**
+ * What the recognizers write when "Ivi" is said slowly: "oye alivia y…" in Vosk, "Oye ahí, vi ahí, …" in Whisper.
+ * "Vi" alone and nicknames such as "Vivi" are normal speech, so Vosk must have written one of the distorted forms.
+ */
+const FILLER = String.raw`(?:a|ah[ií]|ay|hay|y|ii?|e)`;
+const DISTORTED = "alivia|viv[ií]a|evi|ibis";
+const similarCall = (name: string) => new RegExp(String.raw`^[\s¿¡]*(?:(oye|hola|hey|ey)[\s,]+)?(?:${name})(?![\p{L}\p{N}])[\s,.:;¿¡-]*`, "iu");
+const VOSK_SIMILAR = similarCall(String.raw`(?:${FILLER}[\s,]+)*(?:${DISTORTED})(?:[\s,]+${FILLER}(?![\p{L}\p{N}]))*`);
+const WHISPER_SIMILAR = similarCall(String.raw`(?:${FILLER}[\s,]+)*(?:${DISTORTED}|[vb]i[\s,]+${FILLER})(?:[\s,]+${FILLER}(?![\p{L}\p{N}]))*`);
+
+/** What follows something that sounds like "Oye EV", or null. */
+function afterSimilarCall(text: string, form: RegExp): { order: string; greeted: boolean } | null {
+  const call = form.exec(text);
+  if (!call) return null;
+  return { order: text.slice(call[0].length), greeted: call[1] !== undefined };
+}
 
 /** "oye vi abre Spotify" → "abre Spotify". Null when it is normal speech, such as "hola David, soy Sam". */
 function afterWeakCall(text: string): string | null {
@@ -220,6 +240,13 @@ export function mergeTranscripts(
   const weak = weakCalls ? afterWeakCall(vosk) : null;
   if (!whisper) return weak === null ? vosk : `oye EV ${weak}`.trim();
   if (hasWakeWord(whisper)) return whisper;
+  // Both must agree, and without the greeting only an order for a PC counts
+  const heard = weakCalls ? afterSimilarCall(vosk, VOSK_SIMILAR) : null;
+  const similar = heard && startsLikeOrder(heard.order) ? afterSimilarCall(whisper, WHISPER_SIMILAR) : null;
+  // Whisper may leave out an accent of the question ("que recuerdas"), but not change the words
+  const sameWords = (a: string, b: string) => fold(a).replace(/[^a-z0-9]+/g, " ").trim() === fold(b).replace(/[^a-z0-9]+/g, " ").trim();
+  const agreed = similar && (startsLikeOrder(similar.order) || sameWords(similar.order, heard!.order));
+  if (agreed && (similar.greeted || PC_ORDER.test(fold(similar.order)))) return `oye EV ${similar.order}`;
   const order = whisper.replace(/^(?:oye|hola|hey)\s+/i, "");
   return (called ?? hasWakeWord(vosk)) || (weak && startsLikeOrder(order)) ? `oye EV ${order}` : whisper;
 }

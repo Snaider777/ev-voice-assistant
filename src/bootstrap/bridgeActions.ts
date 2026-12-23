@@ -3,8 +3,17 @@ import type { DesktopEvent, EngineInfo, SnapshotTopic, UIAction } from "../ui/de
 import type { Conversation } from "../voice/conversation.js";
 import type { Snapshots } from "./snapshots.js";
 
+export interface VoiceControls {
+  chooseMicrophone(name: string | null): Promise<void>;
+  setTest(active: boolean): void;
+  /** False when there was nothing to learn. */
+  learn(): boolean;
+  forget(): void;
+}
+
 export interface BridgeActionDeps {
   conversation: Pick<Conversation, "handleTyped" | "confirm" | "stop" | "setPaused" | "sendState" | "close">;
+  voice: VoiceControls;
   snapshots: Pick<Snapshots, "list" | "remove">;
   getActiveUserId: () => string | null;
   emit: (event: DesktopEvent) => void;
@@ -26,6 +35,14 @@ export async function handleUIAction(action: UIAction, deps: BridgeActionDeps): 
       return conversation.stop();
     case "pause":
       return conversation.setPaused(action.paused);
+    case "microphone":
+      return changeVoice(deps, () => deps.voice.chooseMicrophone(action.name), "No pude usar ese micrófono");
+    case "voiceTest":
+      return deps.voice.setTest(action.active);
+    case "learnCall":
+      return changeVoice(deps, () => emit({ type: "activity", text: deps.voice.learn() ? "Aprendí cómo me llamas" : "Ya no tengo esa frase. Dila otra vez" }), "No pude guardar cómo me llamas");
+    case "forgetCalls":
+      return changeVoice(deps, () => deps.voice.forget(), "No pude borrar lo aprendido");
     case "query":
       return sendSnapshot(action.topic, deps);
     case "delete": {
@@ -51,6 +68,16 @@ export async function handleUIAction(action: UIAction, deps: BridgeActionDeps): 
     case "shutdown":
       return conversation.close();
   }
+}
+
+async function changeVoice(deps: BridgeActionDeps, change: () => void | Promise<void>, failure: string): Promise<void> {
+  try {
+    await change();
+  } catch (e) {
+    deps.logger.warn("Voice setting could not be changed", { error: (e as Error).message });
+    deps.emit({ type: "activity", text: failure });
+  }
+  deps.sendEngineInfo();
 }
 
 function sendSnapshot(topic: SnapshotTopic, deps: BridgeActionDeps): void {

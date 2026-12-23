@@ -9,13 +9,14 @@ import { Conversation, type ConversationAssistant, type PendingQuestion, type Tu
 import { EchoGuard } from "../../src/voice/echoGuard.js";
 import { SpeechOutput } from "../../src/voice/speechOutput.js";
 import { VoskWakeWordDetector } from "../../src/voice/wakeword/vosk.js";
+import { LearnedCalls } from "../../src/voice/learnedCalls.js";
 import { stripWakeWord } from "../../src/voice/transcript.js";
 
 const profiles = [createPrimaryProfile({ aliases: ["a\\s?lex"] }), createSecondaryProfile()];
 const users = new UserRegistry();
 for (const p of profiles) users.register(p);
 
-function setup(opts: { voice?: boolean; activeUser?: string | null; sensitivity?: number; refine?: (a: Buffer) => Promise<string | null> } = {}) {
+function setup(opts: { voice?: boolean; activeUser?: string | null; sensitivity?: number; refine?: (a: Buffer) => Promise<string | null>; callWaitMs?: number; calls?: string[] } = {}) {
   let active = opts.activeUser === undefined ? "alex" : opts.activeUser;
   let pending: PendingQuestion | null = null;
   const handled: string[] = [];
@@ -49,7 +50,7 @@ function setup(opts: { voice?: boolean; activeUser?: string | null; sensitivity?
     assistant,
     users,
     pronunciation,
-    settings: { mediaWithoutWakeWord: true, followUpMs: 15_000, acknowledgeAfterMs: 6000, turnTimeoutMs: 60_000 },
+    settings: { mediaWithoutWakeWord: true, followUpMs: 15_000, acknowledgeAfterMs: 6000, turnTimeoutMs: 60_000, ...(opts.callWaitMs ? { callWaitMs: opts.callWaitMs } : {}) },
     emit: (e) => events.push(e),
     logger,
     onShutdown: (f) => farewells.push(f),
@@ -86,6 +87,7 @@ function setup(opts: { voice?: boolean; activeUser?: string | null; sensitivity?
       wake: new VoskWakeWordDetector(undefined, opts.sensitivity),
       echoGuard,
       forget,
+      calls: new LearnedCalls(opts.calls),
       pipeline: {
         async handleVoiceText(text, cb) {
           const res = await assistant.handleText(stripWakeWord(text), cb);
@@ -623,5 +625,74 @@ describe("speech from the microphone", () => {
     void t.conversation.handleSpoken("oye EV investiga laptops");
     await vi.advanceTimersByTimeAsync(6100);
     expect(t.spoken[0]).toMatch(/Un momento/);
+  });
+});
+
+describe("what the window shows about hearing", () => {
+  it("says that it heard a sentence without its name, but not its words", async () => {
+    const s = setup();
+    s.conversation.handlePartial("mañana vamos");
+    await s.conversation.handleSpoken("mañana vamos al cine");
+    expect(s.of("hearing").map((e) => e.state)).toEqual(["voice", "missed"]);
+    expect(JSON.stringify(s.events)).not.toContain("cine");
+  });
+  it("waits for the order after 'oye EV' and a pause instead of talking over it", async () => {
+    const s = setup({ callWaitMs: 60 });
+    await s.conversation.handleSpoken("oye ev");
+    s.conversation.handlePartial("abre");
+    await vi.advanceTimersByTimeAsync(100);
+    expect(s.handled).toEqual([]);
+    await s.conversation.handleSpoken("abre Spotify");
+    expect(s.handled).toEqual(["abre Spotify"]);
+  });
+  it("asks when nothing follows, and the voice test obeys nothing", async () => {
+    const s = setup({ callWaitMs: 20 });
+    await s.conversation.handleSpoken("oye ev");
+    await vi.waitFor(() => expect(s.handled).toHaveLength(1));
+    const t = setup();
+    t.conversation.setVoiceTest(true);
+    await t.conversation.handleSpoken("oye ev abre Spotify");
+    expect(t.handled).toEqual([]);
+    expect(t.of("voiceTest").at(-1)?.result?.accepted).toBe(true);
+    t.conversation.setVoiceTest(false);
+  });
+  it("does not ask while Whisper is still writing the order, nor drops a long one", async () => {
+    const slow = (text: string, ms: number) => new Promise<string>((r) => setTimeout(() => r(text), ms));
+    const next = ["Oye EV", "Abre Spotify"];
+    const s = setup({ callWaitMs: 50, activeUser: null, refine: () => slow(next.shift()!, 300) });
+    void s.conversation.handleSpoken("oye ev", Buffer.alloc(10));
+    const order = s.conversation.handleSpoken("abre spotify", Buffer.alloc(10));
+    await vi.advanceTimersByTimeAsync(700);
+    await order;
+    expect(s.handled).toEqual(["Abre Spotify"]);
+    const long = setup({ callWaitMs: 700 });
+    await long.conversation.handleSpoken("oye ev");
+    for (let i = 0; i < 20; i++) { long.conversation.handlePartial(`escribe ${i}`); await vi.advanceTimersByTimeAsync(1000); }
+    await long.conversation.handleSpoken("escribe a Juan que ya voy");
+    expect(long.handled).toEqual(["escribe a Juan que ya voy"]);
+  });
+  it("uses a learned call with Whisper's words, and Whisper can deny it", async () => {
+    const heard = async (vosk: string, whisper: string) => {
+      const s = setup({ calls: ["oye alivia", "oye vi"], refine: async () => whisper });
+      await s.conversation.handleSpoken(vosk, Buffer.alloc(10));
+      return s.handled;
+    };
+    expect(await heard("oye alivia abre visual estudio cod", "Oye, Livia, abre Visual Studio Code")).toEqual(["abre Visual Studio Code"]);
+    expect(await heard("oye vi", "Oye, David, ven a comer")).toEqual([]);
+  });
+  it("a learned call also stops the voice", async () => {
+    const s = setup({ calls: ["oye alivia"] });
+    s.conversation.announce({ text: "Un texto largo sobre el clima", userId: null });
+    await vi.waitFor(() => expect(s.spoken).toHaveLength(1));
+    s.conversation.handlePartial("oye alivia para");
+    await flush();
+    expect(s.states().at(-1)).not.toBe("speaking");
+  });
+  it("a television does not keep the voice test open", async () => {
+    const s = setup();
+    s.conversation.setVoiceTest(true);
+    for (let i = 0; i < 3; i++) { await vi.advanceTimersByTimeAsync(25_000); await s.conversation.handleSpoken(`hoy en las noticias tenemos la número ${i}`); }
+    await s.conversation.handleSpoken("oye ev abre Spotify");
+    expect(s.handled).toEqual(["abre Spotify"]);
   });
 });

@@ -6,9 +6,11 @@ const MAX_COMMAND_CHARS = 2000;
 const MAX_ID_CHARS = 100;
 const MAX_ITEMS = 500;
 const MAX_URL_CHARS = 2048;
-const LIMITS = Object.freeze({ spoken: 4000, heard: 4000, response: 20000, delta: 20000, title: 300, activity: 300, tool: 64, message: 2000, item: 2000, detail: 300, name: 120, reason: 300 });
+const LIMITS = Object.freeze({ spoken: 4000, heard: 4000, response: 20000, delta: 20000, title: 300, activity: 300, tool: 64, message: 2000, item: 2000, detail: 300, name: 120, reason: 300, microphone: 300 });
 
 const ENGINE_STATES = new Set(["idle", "listening", "processing", "executing", "speaking", "paused"]);
+const HEARING_STATES = new Set(["voice", "called", "missed", "over", "none"]);
+const MAX_MICROPHONES = 20;
 const PLATFORMS = new Set(["spotify", "youtube"]);
 const TOPICS = new Set(["memory", "reminders", "notes"]);
 const USER_ID_PATTERN = /^[a-z0-9_-]{1,64}$/i;
@@ -46,12 +48,18 @@ function parseAction(value) {
       return isId(value.id) && typeof value.accept === "boolean" ? { type: "confirm", id: value.id, accept: value.accept } : null;
     case "pause":
       return typeof value.paused === "boolean" ? { type: "pause", paused: value.paused } : null;
+    case "microphone":
+      return value.name === null || (typeof value.name === "string" && value.name.length > 0 && value.name.length <= LIMITS.microphone) ? { type: "microphone", name: value.name } : null;
+    case "voiceTest":
+      return typeof value.active === "boolean" ? { type: "voiceTest", active: value.active } : null;
     case "query":
       return TOPICS.has(value.topic) ? { type: "query", topic: value.topic } : null;
     case "delete":
       return TOPICS.has(value.topic) && isId(value.id) ? { type: "delete", topic: value.topic, id: value.id } : null;
     case "stop":
     case "hello":
+    case "learnCall":
+    case "forgetCalls":
     case "shutdown":
       return { type: value.type };
     default:
@@ -64,6 +72,11 @@ function snapshotItem(item) {
   const text = clip(item.text, LIMITS.item);
   if (!text.trim()) return null;
   return { id: item.id, text, detail: clip(item.detail, LIMITS.detail), shared: item.shared === true };
+}
+
+function microphoneInfo(value) {
+  const names = Array.isArray(value.names) ? value.names.slice(0, MAX_MICROPHONES).map((n) => clip(n, LIMITS.microphone).trim()).filter(Boolean) : [];
+  return { name: clip(value.name, LIMITS.microphone) || null, choice: clip(value.choice, LIMITS.microphone) || null, names, flat: value.flat === true };
 }
 
 /** Engine → window. `last` is the previous status, needed by the old "voice" packet. Returns null for unknown packets. */
@@ -116,7 +129,9 @@ function toRendererEvent(packet, last = null) {
         type: "engine",
         engine: {
           llm: { provider: clip(llm.provider, LIMITS.name), model: clip(llm.model, LIMITS.name), ready: llm.ready === true },
-          voice: { ready: voice.ready === true, loading: voice.loading === true, reason: clip(voice.reason, LIMITS.reason) },
+          voice: { ready: voice.ready === true, loading: voice.loading === true, reason: clip(voice.reason, LIMITS.reason),
+            ...(isObject(voice.microphone) ? { microphone: microphoneInfo(voice.microphone) } : {}),
+            ...(Number.isInteger(voice.learnedCalls) ? { learnedCalls: voice.learnedCalls } : {}) },
           activeUserId: cleanUserId(e.activeUserId),
           permissionsMode: clip(e.permissionsMode, LIMITS.name) || null,
         },
@@ -139,6 +154,14 @@ function toRendererEvent(packet, last = null) {
         isPlaying: packet.isPlaying === true,
         shuffle: packet.shuffle === "on" || packet.shuffle === "off" ? packet.shuffle : null,
       };
+    }
+    case "level":
+      return Number.isFinite(packet.level) ? { type: "level", level: Math.min(1, Math.max(0, packet.level)) } : null;
+    case "hearing":
+      return HEARING_STATES.has(packet.state) ? { type: "hearing", state: packet.state } : null;
+    case "voiceTest": {
+      const text = isObject(packet.result) ? clip(packet.result.text, LIMITS.heard).trim() : "";
+      return { type: "voiceTest", active: packet.active === true, result: text ? { text, accepted: packet.result.accepted === true, learnable: packet.result.learnable === true } : null };
     }
     case "activity": {
       const text = clip(packet.text, LIMITS.activity).trim();

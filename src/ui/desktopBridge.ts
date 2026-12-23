@@ -2,6 +2,7 @@ import dgram from "node:dgram";
 import fs from "node:fs";
 import path from "node:path";
 import { randomBytes, timingSafeEqual } from "node:crypto";
+import type { MicrophoneState } from "../voice/microphoneSelector.js";
 
 /**
  * Local UDP link between the engine and the desktop window (Electron), with two shared secrets.
@@ -20,6 +21,7 @@ const WINDOW_SILENT_MS = 30_000;
 const MAX_COMMAND_LENGTH = 2000;
 const MAX_INCOMING_BYTES = 8192;
 const MAX_ID_LENGTH = 100;
+const MAX_MICROPHONE_NAME = 300;
 /** UDP datagrams carry at most 65,507 bytes; the window also rejects anything above 64 KB. */
 export const MAX_EVENT_BYTES = 60_000;
 const SNAPSHOT_TEXT_LENGTH = 500;
@@ -32,6 +34,15 @@ export type DesktopEvent =
   | { type: "response"; id?: string; text: string; userId: string | null; usedTool?: string }
   | { type: "nowPlaying"; userId: string | null; platform: "spotify" | "youtube"; title: string; artist?: string; isPlaying: boolean; shuffle?: "on" | "off" | null }
   | { type: "activity"; text: string }
+  /** Loudness of the microphone from 0 to 1, a few times per second while it changes. */
+  | { type: "level"; level: number }
+  /**
+   * What happens with the sentence being heard, never its words: `voice` someone talks, `called` EV heard its name,
+   * `missed` the sentence was not for EV, `over` it was said while EV spoke, `none` it ended.
+   */
+  | { type: "hearing"; state: HearingState }
+  /** Voice test: what was heard, and whether it would wake EV. */
+  | { type: "voiceTest"; active: boolean; result?: VoiceTestResult }
   | { type: "voice"; spoken: string; state: string }
   /** Partial answer while the model writes. `id` groups the deltas; the final "response" replaces them. */
   | { type: "delta"; id: string; text: string }
@@ -42,10 +53,18 @@ export type DesktopEvent =
   /** Answer to a `query` packet: what the panels show for the active user only. */
   | { type: "snapshot"; topic: SnapshotTopic; userId: string | null; items: SnapshotItem[] };
 
+export type HearingState = "voice" | "called" | "missed" | "over" | "none";
+export interface VoiceTestResult {
+  text: string;
+  accepted: boolean;
+  /** EV can learn it as another way of calling it. */
+  learnable: boolean;
+}
+
 export interface EngineInfo {
   llm: { provider: string; model: string; ready: boolean };
   /** `loading`: the voice model is still loading, so the reason is not a failure. */
-  voice: { ready: boolean; loading?: boolean; reason?: string };
+  voice: { ready: boolean; loading?: boolean; reason?: string; microphone?: MicrophoneState; learnedCalls?: number };
   activeUserId: string | null;
   permissionsMode: string | null;
 }
@@ -65,6 +84,12 @@ export type UIAction =
   /** Stop speaking and cancel the running task (§35). */
   | { type: "stop" }
   | { type: "pause"; paused: boolean }
+  /** Hear with this microphone, or with the one Windows prefers (null). */
+  | { type: "microphone"; name: string | null }
+  | { type: "voiceTest"; active: boolean }
+  /** Learn the last sentence of the voice test as a way of calling EV. */
+  | { type: "learnCall" }
+  | { type: "forgetCalls" }
   | { type: "query"; topic: SnapshotTopic }
   | { type: "delete"; topic: SnapshotTopic; id: string }
   /** The window has just opened and needs the current state. */
@@ -109,6 +134,13 @@ export function parseUIAction(raw: Buffer | string, token: string): UIAction | n
       return isId(p.id) && typeof p.accept === "boolean" ? { type: "confirm", id: p.id, accept: p.accept } : null;
     case "pause":
       return typeof p.paused === "boolean" ? { type: "pause", paused: p.paused } : null;
+    case "microphone":
+      return p.name === null || (typeof p.name === "string" && p.name.length > 0 && p.name.length <= MAX_MICROPHONE_NAME) ? { type: "microphone", name: p.name } : null;
+    case "voiceTest":
+      return typeof p.active === "boolean" ? { type: "voiceTest", active: p.active } : null;
+    case "learnCall":
+    case "forgetCalls":
+      return { type: p.type };
     case "query":
       return isTopic(p.topic) ? { type: "query", topic: p.topic } : null;
     case "delete":

@@ -39,6 +39,7 @@ const ui = {
   state: "idle",
   listening: true,
   engine: null,
+  voiceTest: { active: false, result: null },
   mode: "compact",
   panel: "chat",
   shortcut: null,
@@ -136,6 +137,14 @@ const settings = createSettingsView({
     renderSettings();
   },
   onListening: (on) => void request({ type: "pause", paused: !on }),
+  onMicrophone: (name) => void request({ type: "microphone", name }),
+  onVoiceTest: (active) => void request({ type: "voiceTest", active }),
+  onLearnCall() {
+    ui.voiceTest = { ...ui.voiceTest, result: null };
+    void request({ type: "learnCall" });
+    renderSettings();
+  },
+  onForgetCalls: () => void request({ type: "forgetCalls" }),
   onClose: () => void request({ type: "shutdown" }),
   refresh: renderSettings,
 });
@@ -230,9 +239,19 @@ function loadList() {
   else void list.load();
 }
 
+/** Nobody sees the test any more, and meanwhile EV obeys nothing that is said. */
+function endVoiceTest() {
+  if (!ui.voiceTest.active) return;
+  ui.voiceTest = { active: false, result: null };
+  void request({ type: "voiceTest", active: false });
+}
+
 function renderSettings() {
-  if (ui.panel !== "settings") return;
-  settings.render({ prefs: ui.prefs, shortcut: ui.shortcut, engine: ui.engine, online: online(), listening: ui.listening, profileName: profile.nameOf(session.userId) });
+  if (ui.panel !== "settings" || ui.mode !== "expanded") {
+    endVoiceTest();
+    if (ui.panel !== "settings") return;
+  }
+  settings.render({ prefs: ui.prefs, shortcut: ui.shortcut, engine: ui.engine, online: online(), listening: ui.listening, voiceTest: ui.voiceTest, profileName: profile.nameOf(session.userId) });
 }
 
 // ── What the user writes ─────────────────────────────────────────────────────
@@ -287,10 +306,11 @@ const toggleListening = () => void request({ type: "pause", paused: ui.listening
 // ── What the engine says ─────────────────────────────────────────────────────
 function renderState() {
   stateRow.render({ connection: ui.connection, reason: ui.reason, state: ui.state, voice: ui.engine?.voice, asking: confirm.isOpen(), busy: BUSY.has(ui.state) });
-  avatar.setState(online() ? ui.state : ui.connection === "connecting" ? "idle" : "paused");
+  avatar.setState(online() ? (ui.state === "idle" && stateRow.isCalled() ? "listening" : ui.state) : ui.connection === "connecting" ? "idle" : "paused");
   const mic = byId("btnMic");
   const voiceReady = online() && ui.engine?.voice.ready === true;
   mic.disabled = !voiceReady;
+  byId("micLevel").hidden = !voiceReady || !ui.listening;
   mic.setAttribute("aria-pressed", String(voiceReady && !ui.listening));
   setIcon(mic.querySelector("use"), voiceReady && ui.listening ? "mic" : "mic-off");
   setLabel(mic, voiceReady ? (ui.listening ? "Pausar la escucha" : "Reanudar la escucha") : online() && ui.engine?.voice.loading ? "Cargando la voz" : online() ? `Micrófono no disponible. ${ui.engine?.voice.reason ?? ""}`.trim() : "Micrófono no disponible: EV no está conectado");
@@ -418,6 +438,13 @@ const HANDLERS = {
     session.heard(e.text);
     chat.sync(session.entries);
   },
+  level: (e) => app.style.setProperty("--mic-level", e.level.toFixed(2)),
+  hearing: (e) => stateRow.hear(e.state, renderState),
+  voiceTest(e) {
+    ui.voiceTest = { active: e.active, result: e.active ? (e.result ?? ui.voiceTest.result) : null };
+    renderSettings();
+    if (e.active && e.result) announce(`Oí: ${e.result.text}. ${e.result.accepted ? "Con esto EV te atiende" : "No reconocí mi nombre"}.`);
+  },
   delta(e) {
     const text = session.delta(e);
     if (text === null) return;
@@ -511,6 +538,9 @@ function bind() {
     });
   }
   systemLight.addEventListener("change", applyPrefs);
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) endVoiceTest();
+  });
 }
 
 // ── Start ────────────────────────────────────────────────────────────────────
